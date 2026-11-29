@@ -21,6 +21,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../../prisma";
 import type { BroadcastInput } from "./contracts";
 import { HttpError } from "./errors";
+import { prewarmMosaics } from "./mosaic-service";
 import {
   buildPhases,
   buildPlan,
@@ -300,6 +301,18 @@ export async function listLivePlans(branchId: string) {
   };
 }
 
+/**
+ * Start rendering the mosaic videos of a saved broadcast right away, so they are ready
+ * by the time it goes live. Fire-and-forget; an unplayable setup just has nothing to render.
+ */
+function prewarmBroadcastMosaics(broadcast: FullBroadcast) {
+  try {
+    prewarmMosaics(buildTvPlans(broadcast).values());
+  } catch {
+    /* unplayable setup: nothing to render */
+  }
+}
+
 // ------------------------------------------------------------------
 // Create / update / delete
 // ------------------------------------------------------------------
@@ -498,7 +511,10 @@ export async function createBroadcast(
     return created.id;
   });
 
-  return loadBroadcast(id);
+  const saved = await loadBroadcast(id);
+  prewarmBroadcastMosaics(saved);
+
+  return saved;
 }
 
 export async function updateBroadcast(
@@ -545,7 +561,10 @@ export async function updateBroadcast(
     await writeChildren(tx, id, prepared);
   });
 
-  return loadBroadcast(id);
+  const saved = await loadBroadcast(id);
+  prewarmBroadcastMosaics(saved);
+
+  return saved;
 }
 
 export async function deleteBroadcast(id: string): Promise<void> {

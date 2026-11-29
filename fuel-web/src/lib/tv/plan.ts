@@ -111,6 +111,15 @@ export interface BuildPlanInput {
   loop: boolean;
 }
 
+/**
+ * The server renders every TV's grid into ONE 720p video (numbered tiles) so a weak TV only
+ * decodes a single stream. The TV plays `url` once status is READY.
+ */
+export interface PlanMosaic {
+  status: "PENDING" | "RENDERING" | "READY" | "FAILED";
+  url: string | null;
+}
+
 export interface BroadcastPlan {
   broadcastId: string;
   version: number;
@@ -133,6 +142,11 @@ export interface BroadcastPlan {
   run: RunState;
   /** Epoch ms when the server created this payload. TVs use it for clock offset. */
   serverNow: number;
+  /**
+   * Filled in by attachMosaics() right before a plan is sent to a TV. Absent in plans built
+   * for the admin preview. null => nothing to render (timer-only, or no videos).
+   */
+  mosaic?: PlanMosaic | null;
 }
 
 export class PlanError extends Error {

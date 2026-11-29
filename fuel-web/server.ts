@@ -9,6 +9,11 @@ import {
   startDueBroadcasts,
   syncLoopFlags,
 } from "./src/lib/tv/broadcast-service";
+import { handleMosaicReady } from "./src/lib/tv/mosaic-notify";
+import {
+  resumeMosaicJobs,
+  setMosaicNotifier,
+} from "./src/lib/tv/mosaic-service";
 import {
   publishBroadcastClear,
   publishBroadcastState,
@@ -32,9 +37,9 @@ import {
  * server -> TV   (room tv:{deviceId})
  *   tv:paired         { deviceId, deviceToken, ... }     (pairing room only)
  *   broadcast:state   BroadcastPlan   start / pause / resume / finish / layout edit /
- *                                     loop flag change. TVs apply it only if its
- *                                     version is newer, and key tiles by exercise id
- *                                     so unchanged videos keep playing.
+ *                                     loop flag change / mosaic video ready. TVs apply it
+ *                                     only if its version is newer, and key tiles by
+ *                                     exercise id so unchanged videos keep playing.
  *   broadcast:clear   { broadcastId, reason }            admin stop, or replaced by
  *                                                        the next schedule
  *   tv:revoked        { deviceId }
@@ -54,6 +59,11 @@ import {
  *   2. complete plans that ran out and do not loop
  *   3. every 5s: re-publish running broadcasts whose loop flag changed
  *   4. every 5 min: tidy expired pairing codes
+ *
+ * Mosaic videos
+ *   Each TV layout is rendered into ONE 720p video by ffmpeg (src/lib/tv/mosaic-*.ts).
+ *   When a render finishes, handleMosaicReady() bumps the version of the running
+ *   broadcasts that use it and pushes the new plan to their TVs.
  */
 
 const dev = process.env.NODE_ENV !== "production";
@@ -134,6 +144,11 @@ async function startServer() {
     });
 
     setSocketServer(io);
+
+    // Mosaic videos: push the new plan to the TVs when a render finishes,
+    // and re-queue renders that a restart interrupted.
+    setMosaicNotifier((hash) => handleMosaicReady(io, hash));
+    void resumeMosaicJobs();
 
     io.on("connection", (socket) => {
       // ------------------------------------------------------------

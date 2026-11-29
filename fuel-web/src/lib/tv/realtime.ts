@@ -14,6 +14,7 @@ import {
   shouldLoop,
   type FullBroadcast,
 } from "./broadcast-service";
+import { attachMosaics } from "./mosaic-service";
 import { adminBranchRoom, tvRoom } from "./rooms";
 
 type MaybeServer = Server | null | undefined;
@@ -43,8 +44,12 @@ export async function publishBroadcastState(
   try {
     const now = Date.now();
     const loop = await shouldLoop(broadcast);
+    const plans = buildTvPlans(broadcast, now, loop);
 
-    for (const [deviceId, plan] of buildTvPlans(broadcast, now, loop)) {
+    // Adds plan.mosaic (and starts a render when this layout has none yet).
+    await attachMosaics(plans.values());
+
+    for (const [deviceId, plan] of plans) {
       io.to(tvRoom(deviceId)).emit("broadcast:state", plan);
     }
   } catch (error) {

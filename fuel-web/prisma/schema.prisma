@@ -158,26 +158,26 @@ enum WorkoutIntensity {
 // 1. LIBRARY (centralised)
 // ------------------------------------------------------------
 
-model WorkoutVideo {
-  id String @id @default(cuid())
+  model WorkoutVideo {
+    id String @id @default(cuid())
 
-  name            String
-  videoUrl        String
-  thumbnailUrl    String?
-  durationSeconds Int?
+    name            String
+    videoUrl        String
+    thumbnailUrl    String?
+    durationSeconds Int?
 
-  isActive Boolean @default(true)
+    isActive Boolean @default(true)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
 
-  programItems       WorkoutProgramItem[]
-  scheduleExercises  WorkoutScheduleExercise[]
-  broadcastExercises WorkoutBroadcastExercise[]
+    programItems       WorkoutProgramItem[]
+    scheduleExercises  WorkoutScheduleExercise[]
+    broadcastExercises WorkoutBroadcastExercise[]
 
-  @@index([isActive])
-  @@index([name])
-}
+    @@index([isActive])
+    @@index([name])
+  }
 
 // ------------------------------------------------------------
 // 2. PROGRAMS (centralised)
@@ -1549,4 +1549,23 @@ model ServiceTrial {
   @@index([serviceId])
   @@index([subCategoryId])
   @@unique([serviceId, subCategoryId, days])
+}
+
+
+
+model MosaicRender {
+  hash       String       @id
+  status     MosaicStatus @default(PENDING)
+  items      Json
+  durationMs Int?
+  error      String?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+}
+
+enum MosaicStatus {
+   PENDING 
+   RENDERING 
+   READY 
+   FAILED 
 }

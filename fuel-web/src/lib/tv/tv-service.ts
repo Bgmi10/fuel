@@ -11,6 +11,7 @@ import {
 } from "./broadcast-service";
 import { toDateKey } from "./date-key";
 import { HttpError } from "./errors";
+import { attachMosaics } from "./mosaic-service";
 import {
   normalizeTimers,
   PlanError,
@@ -128,6 +129,11 @@ export async function getTvState(device: TvIdentity): Promise<TvState> {
     try {
       const loop = await shouldLoop(running);
       current = buildTvPlans(running, now, loop).get(device.id) ?? null;
+
+      // Adds current.mosaic (and starts a render when this layout has none yet).
+      if (current) {
+        await attachMosaics([current]);
+      }
     } catch (error) {
       if (!(error instanceof PlanError)) {
         throw error;
