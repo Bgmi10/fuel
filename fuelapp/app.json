@@ -10,7 +10,13 @@
     "plugins": [
       "expo-router",
       "@react-native-community/datetimepicker",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-sqlite",
+      ["react-native-ble-plx", {
+        "isBackgroundEnabled": true,
+        "modes": ["central"],
+        "bluetoothAlwaysPermission": "Fuel connects to your heart rate band during workouts."
+      }]
     ],
     "splash": {
       "image": "./assets/main.jpg",

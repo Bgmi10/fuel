@@ -104,7 +104,7 @@ async function main() {
   console.log(`Sheet rows: ${sheet.length} from ${FILE}`);
 
   const used = new Set<string>();
-  const updates: { id: string; invoiceId: string; invoiceNumber: string; receipt: string; from: Date; to: Date; why: string }[] = [];
+  const updates: { id: string; invoiceId: string; invoiceNumber: string; receipt: string; from: Date; to: Date; why: string; mode?: string }[] = [];
   const ambiguous: string[] = [];
   const notFound: string[] = [];
 
@@ -144,7 +144,7 @@ async function main() {
   if (OVERRIDES) {
     const lines = fs.readFileSync(OVERRIDES, 'utf8').split(/\r?\n/).slice(1).filter(Boolean);
     for (const ln of lines) {
-      const [receipt, when] = ln.split(',').map((x) => x.trim());
+      const [receipt, when, mode] = ln.split(',').map((x) => x.trim());
       const to = parseIso(when);
       if (!to) { console.warn('  ! bad override line:', ln); continue; }
       const [p] = await prisma.$queryRaw<Cand[]>`
@@ -152,8 +152,7 @@ async function main() {
         FROM "Payment" p JOIN "Invoice" i ON i.id = p."invoiceId" WHERE p."receiptNumber" = ${receipt}`;
       if (!p) { console.warn('  ! override receipt not found:', receipt); continue; }
       used.add(p.paymentId);
-      if (p.paidAt.getTime() !== to.getTime())
-        updates.push({ id: p.paymentId, invoiceId: p.invoiceId, invoiceNumber: p.invoiceNumber, receipt, from: p.paidAt, to, why: 'override' });
+      updates.push({ id: p.paymentId, invoiceId: p.invoiceId, invoiceNumber: p.invoiceNumber, receipt, from: p.paidAt, to, why: 'override' + (mode ? ', mode ' + mode : ''), mode: mode || undefined });
     }
   }
 
@@ -172,17 +171,17 @@ async function main() {
   if (notFound.length) console.log(`\nSheet rows with NO matching payment in DB (${notFound.length}) - these are the known unmatched ones:\n  ` + notFound.join('\n  '));
   if (ambiguous.length) console.log(`\nAmbiguous, skipped (${ambiguous.length}):\n  ` + ambiguous.join('\n  '));
 
-  const future = unexplained.filter((o) => o.paidAt.getTime() > Date.now());
-  if (future.length) {
-    console.log(`\nPayments dated in the FUTURE (paid date = membership start). They are not in the report; supply a date in the overrides CSV:`);
-    for (const f of future) console.log(`  ${f.receiptNumber},${fmt(f.paidAt)}   ${f.invoiceNumber} ${f.name} ₹${f.amount}`);
+  if (unexplained.length) {
+    console.log(`\nLegacy payments from 3 Nov onward that matched NO sheet row (${unexplained.length}). Their paid date is not confirmed by the report:`);
+    for (const f of unexplained) console.log(`  ${f.receiptNumber},${fmt(f.paidAt)}   ${f.invoiceNumber} ${f.name} ₹${f.amount}`);
+    console.log('  To fix any of them, put the receipt number and the real IST date in the overrides CSV.');
   }
 
   if (!COMMIT) { console.log('\nDry run only. Re-run with --commit to apply.'); return; }
 
   await prisma.$transaction(async (tx) => {
     for (const u of updates)
-      await tx.$executeRaw`UPDATE "Payment" SET "paidAt" = ${u.to} WHERE id = ${u.id}`;
+      await tx.$executeRaw`UPDATE "Payment" SET "paidAt" = ${u.to}, "paymentMode" = COALESCE(${u.mode ?? null}::text, "paymentMode") WHERE id = ${u.id}`;
     const invIds = [...new Set(updates.map((u) => u.invoiceId))];
     let moved = 0;
     for (const id of invIds) {
