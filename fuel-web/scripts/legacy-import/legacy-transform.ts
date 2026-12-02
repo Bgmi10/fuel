@@ -16,6 +16,21 @@ export interface ExistingMember {
   id: string;
   phone: string;
   name: string;
+  /** set for members already imported from the old software */
+  legacyId?: string | null;
+  email?: string;
+}
+
+/** Options for importing only what is NEW since an earlier import */
+export interface DeltaOptions {
+  /** members already in the DB, by old-software member id */
+  existingByLegacyId: Map<string, { id: string; name: string; phone: string; email: string }>;
+  /** keys of memberships already in the DB (see subKey) -> skipped */
+  existingSubKeys: Set<string>;
+  /** last invoice sequence used per year label (LEGACY-<year>-<seq>) */
+  invoiceSeqStart: Record<number, number>;
+  /** latest membership end date (ms) already in the DB, per old member id */
+  priorMaxEndByLegacyId: Map<string, number>;
 }
 
 export interface PlanOptions {
@@ -27,6 +42,10 @@ export interface PlanOptions {
   /** What to do with payments on CANCELLED subscriptions */
   cancelledPaymentStatus: 'VOIDED' | 'PAID';
   paymentMode: string;
+  /** import only what is new since an earlier import */
+  delta?: DeltaOptions;
+  /** cancelled memberships keep their money: invoice FULLY_PAID (final = paid), payment PAID */
+  cancelledAsPaid?: boolean;
 }
 
 export interface ExceptionRow {
@@ -79,7 +98,9 @@ const PLAN_DEFS: Record<string, PlanDef> = {
   // Yoga
   'YOGA FOR ALL - 1M': d(YOGA, null, 30),
   'YOGA FOR ALL - 3M': d(YOGA, null, 90),
+  'YOGA FOR ALL - 2M': d(YOGA, null, 60),
   'YOGA FOR ALL - 6M': d(YOGA, null, 180),
+  'DC - DIET COACHING 3M': d('Diet Coaching', null, 90),
   'TRIAL PACK (YOGA)': d(YOGA, null, 15),
   '1 MONTH YOGA OFFLINE - 3 DAYS': d(YOGA, 'Yoga Offline (3D/Week)', 30),
   '3 MONTHS YOGA OFFLINE - 3 DAYS': d(YOGA, 'Yoga Offline (3D/Week)', 90),
@@ -100,7 +121,7 @@ const PLAN_DEFS: Record<string, PlanDef> = {
   '1 DAY EVENT': d('Events', null, 1),
 };
 
-const norm = (s: string) =>
+export const norm = (s: string) =>
   s.toUpperCase().replace(/\s+/g, ' ').replace(/\s*-\s*/g, ' - ').trim();
 
 // ------------------------------------------------------------------- helpers
@@ -116,7 +137,7 @@ const MONTHS: Record<string, number> = {
   JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11,
 };
 
-interface YMD { y: number; m: number; d: number }
+export interface YMD { y: number; m: number; d: number }
 
 export function parseDate(v: string): YMD | null {
   const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(v.trim());
@@ -129,8 +150,13 @@ export function parseDate(v: string): YMD | null {
 const utc = (x: YMD, h = 0, mi = 0) => new Date(Date.UTC(x.y, x.m, x.d, h, mi, 0));
 /** 12:00 noon IST == 06:30 UTC */
 const noonIST = (x: YMD) => utc(x, 6, 30);
-const iso = (x: YMD) =>
+export const iso = (x: YMD) =>
   `${x.y}-${String(x.m + 1).padStart(2, '0')}-${String(x.d).padStart(2, '0')}`;
+
+/** identity of a membership across exports: member + plan + start + end */
+export function subKey(legacyId: string, plan: string, start: YMD, end: YMD): string {
+  return `${legacyId}|${norm(plan)}|${iso(start)}|${iso(end)}`;
+}
 
 export function genId(): string {
   return 'c' + Date.now().toString(36) + randomBytes(9).toString('hex');
@@ -199,6 +225,10 @@ export interface MemberRow {
 }
 
 export interface SubRow {
+  /** see subKey() */
+  key: string;
+  /** staff member of the first payment (delta import) */
+  salesRepName?: string | null;
   year: number;
   seq: number;
   legacyId: string;
@@ -251,6 +281,8 @@ export interface ImportPlan {
     packages: CatalogPackage[];
   };
   exceptions: ExceptionRow[];
+  /** membership rows skipped because they are already in the DB (delta mode) */
+  existingRows: { key: string; legacyId: string; rawStatus: string; paid: number }[];
   stats: {
     membersTotal: number;
     membersNew: number;
@@ -275,17 +307,37 @@ export function buildPlan(
     exceptions.push({ type, legacyId, name, detail });
 
   // ---- read
-  const masters = readTable(masterRows);
+  const delta = opt.delta;
+  const existingMap = delta?.existingByLegacyId ?? new Map<string, { id: string; name: string; phone: string; email: string }>();
+  const allMasters = readTable(masterRows);
   const ids = new Set<string>();
-  for (const m of masters) {
+  for (const m of allMasters) {
     if (ids.has(m['MEMBER ID'])) throw new Error(`Duplicate member id ${m['MEMBER ID']} in members file`);
     ids.add(m['MEMBER ID']);
   }
+  // members already in the DB are not created again
+  const masters = allMasters.filter((m) => !existingMap.has(m['MEMBER ID']));
 
   interface RawSub { year: number; seq: number; rec: Rec }
   const rawSubs: RawSub[] = [];
   for (const f of files) {
     readTable(f.rows).forEach((rec, i) => rawSubs.push({ year: f.year, seq: i + 1, rec }));
+  }
+
+  // delta mode: a membership for a member that is in neither the members file nor the DB
+  // (member created after the members export) -> create the member from the membership row
+  if (delta) {
+    const have = new Set(allMasters.map((m) => m['MEMBER ID']));
+    for (const s of rawSubs) {
+      const id = s.rec['MEMBER ID'];
+      if (have.has(id) || existingMap.has(id)) continue;
+      have.add(id);
+      masters.push({
+        'MEMBER ID': id, 'MEMBER NAME': s.rec['MEMBER NAME'], GENDER: '', 'DATE OF BIRTH': '',
+        ADDRESS: '', CONTACT: s.rec['CONTACT'], GROUP: '', __row: '',
+      } as Rec);
+      ex('MEMBER_CREATED_FROM_MEMBERSHIP', id, cleanName(s.rec['MEMBER NAME']), 'not in the members file; created from the membership row (name + phone only)');
+    }
   }
 
   // ---- per member aggregates from subscriptions (used for phone keeper + createdAt)
@@ -321,9 +373,11 @@ export function buildPlan(
     const e = existingByPhone.get(phone);
     if (!e) continue;
     phoneTakenByDb.add(phone);
-    const same = memberIds.filter(
-      (id) => firstWord(masters.find((m) => m['MEMBER ID'] === id)!['MEMBER NAME']) === firstWord(e.name),
-    );
+    const nameKey = (s: string) => cleanName(s).toLowerCase().replace(/^(yoga|yfa)\s+/, '');
+    const same = memberIds.filter((id) => {
+      const nm = masters.find((m) => m['MEMBER ID'] === id)!['MEMBER NAME'];
+      return delta ? nameKey(nm) === nameKey(e.name) : firstWord(nm) === firstWord(e.name);
+    });
     if (same.length === 1) merged.set(same[0], e);
   }
 
@@ -390,6 +444,12 @@ export function buildPlan(
   const memberDbId = new Map<string, string>();
   const memberEmail = new Map<string, string>();
   const memberName = new Map<string, string>();
+  for (const [lid, e] of existingMap) {
+    memberDbId.set(lid, e.id);
+    memberEmail.set(lid, e.email);
+    memberName.set(lid, e.name);
+    finalPhone.set(lid, e.phone);
+  }
 
   for (const m of masters) {
     const id = m['MEMBER ID'];
@@ -400,8 +460,9 @@ export function buildPlan(
     if (merged.has(id)) {
       const e = merged.get(id)!;
       memberDbId.set(id, e.id);
-      memberEmail.set(id, '');
-      memberUpdates.push({ id: e.id, legacyId: id, legacyPhone });
+      memberEmail.set(id, e.email ?? '');
+      // an existing member that already has an old-software id keeps it (same person registered twice)
+      if (!e.legacyId) memberUpdates.push({ id: e.id, legacyId: id, legacyPhone });
       continue;
     }
     const email = `legacy${id}@example.com`;
@@ -484,6 +545,8 @@ export function buildPlan(
 
   // ---- subscriptions / invoices / payments
   const subs: SubRow[] = [];
+  const existingRows: ImportPlan['existingRows'] = [];
+  const seqCounter: Record<number, number> = { ...(delta?.invoiceSeqStart ?? {}) };
   for (const s of rawSubs) {
     const r = s.rec;
     const lid = r['MEMBER ID'];
@@ -501,13 +564,19 @@ export function buildPlan(
     const raw = cleanName(r['MEMBERSHIP']);
     const key = norm(raw);
     const def = PLAN_DEFS[key];
+    const sKey = subKey(lid, raw, sd, ed);
+    if (delta?.existingSubKeys.has(sKey)) {
+      existingRows.push({ key: sKey, legacyId: lid, rawStatus: r['STATUS'].toUpperCase(), paid: rupees(r['PAID AMP'] || r['PAID AMT']) });
+      continue;
+    }
     const actual = rupees(r['ACTUAL AMT']);
     const disc = rupees(r['DISCOUNTED AMT']);
     const paid = rupees(r['PAID AMP'] || r['PAID AMT']);
     const bal = rupees(r['BALANCE']);
 
     // money: what was actually paid + what is still owed is the truth
-    const fin = paid > 0 || bal > 0 ? paid + bal : disc;
+    const cancelledPaid = !!opt.cancelledAsPaid && r['STATUS'].toUpperCase() === 'CANCELLED' && paid > 0;
+    const fin = cancelledPaid ? paid : paid > 0 || bal > 0 ? paid + bal : disc;
     if (fin !== disc) {
       ex('AMOUNT_ADJUSTED', lid, nm, `${s.year} ${raw}: discounted=${disc} paid=${paid} balance=${bal} -> final=${fin}`);
     }
@@ -519,11 +588,17 @@ export function buildPlan(
     else if (rawStatus === 'ACTIVE') {
       status = utc(ed).getTime() >= opt.today.getTime() ? 'ACTIVE' : 'EXPIRED';
       if (status === 'EXPIRED') ex('ACTIVE_BUT_ENDED', lid, nm, `${raw} ended ${iso(ed)} -> EXPIRED`);
+    } else if (rawStatus === 'INACTIVE' && utc(sd).getTime() >= opt.today.getTime()) {
+      // paid membership that has not started yet (queued renewal) -> still valid, not expired
+      status = 'ACTIVE';
     } else status = 'EXPIRED';
 
     let invoiceStatus: SubRow['invoiceStatus'];
     let balance = bal;
-    if (status === 'CANCELLED') {
+    if (cancelledPaid) {
+      invoiceStatus = 'FULLY_PAID';
+      balance = 0;
+    } else if (status === 'CANCELLED') {
       invoiceStatus = 'CANCELLED';
       balance = 0;
     } else if (balance > 0) invoiceStatus = paid > 0 ? 'PARTIAL_PAID' : 'PENDING';
@@ -532,17 +607,19 @@ export function buildPlan(
     let paymentStatus: SubRow['paymentStatus'] = null;
     if (paid > 0) {
       paymentStatus =
-        rawStatus === 'REFUNDED' ? 'REFUNDED' : status === 'CANCELLED' ? opt.cancelledPaymentStatus : 'PAID';
+        rawStatus === 'REFUNDED' ? 'REFUNDED' : status === 'CANCELLED' ? (opt.cancelledAsPaid ? 'PAID' : opt.cancelledPaymentStatus) : 'PAID';
       if (status === 'CANCELLED') {
         ex('CANCELLED_WITH_PAYMENT', lid, nm, `${s.year} ${raw}: paid ${paid} on ${rawStatus} membership -> payment ${paymentStatus}`);
       }
     }
 
     const days = def.flexible ? Math.round((utc(ed).getTime() - utc(sd).getTime()) / 86400000) + 1 : def.days;
-    const seq4 = String(s.seq).padStart(4, '0');
+    const seqN = delta ? (seqCounter[s.year] = (seqCounter[s.year] ?? 0) + 1) : s.seq;
+    const seq4 = String(seqN).padStart(4, '0');
     subs.push({
+      key: sKey,
       year: s.year,
-      seq: s.seq,
+      seq: seqN,
       legacyId: lid,
       memberId: memberDbId.get(lid)!,
       memberName: nm,
@@ -579,9 +656,10 @@ export function buildPlan(
   for (const s of subs) byMember.set(s.legacyId, [...(byMember.get(s.legacyId) ?? []), s]);
   for (const list of byMember.values()) {
     list.sort((a, b) => a.startDate.getTime() - b.startDate.getTime() || a.year - b.year || a.seq - b.seq);
-    let prevEnd = -Infinity;
+    let prevEnd = delta?.priorMaxEndByLegacyId.get(list[0].legacyId) ?? -Infinity;
+    const hasPrior = prevEnd > -Infinity;
     list.forEach((s, i) => {
-      s.intent = i > 0 && s.startDate.getTime() <= prevEnd + 30 * 86400000 ? 'EXTEND' : 'NEW';
+      s.intent = (i > 0 || hasPrior) && s.startDate.getTime() <= prevEnd + 30 * 86400000 ? 'EXTEND' : 'NEW';
       prevEnd = Math.max(prevEnd, s.endDate.getTime());
     });
     const active = list.filter((s) => s.status === 'ACTIVE');
@@ -609,6 +687,7 @@ export function buildPlan(
   return {
     members,
     memberUpdates,
+    existingRows,
     subs,
     catalog: { services, subs: subCats, packages },
     exceptions,

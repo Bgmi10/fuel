@@ -117,7 +117,7 @@ export function genId(): string {
   return 'c' + Date.now().toString(36) + randomBytes(9).toString('hex');
 }
 
-interface Pay {
+export interface Pay {
   paymentId: string;
   legacyId: string;
   plan: string;
@@ -131,7 +131,7 @@ interface Pay {
   raw: Record<string, string>;
 }
 
-function readPayments(rows: Row[], label: string): Pay[] {
+export function readPayments(rows: Row[], label: string): Pay[] {
   const hi = rows.findIndex((r) => str(r[0]).toUpperCase() === 'PAYMENT ID');
   if (hi < 0) throw new Error(`${label}: header row (PAYMENT ID) not found`);
   const heads = rows[hi].map((h) => str(h).toUpperCase());
