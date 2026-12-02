@@ -1,232 +1,203 @@
 /**
  * fix-payment-dates.ts
  *
- *   npx tsx scripts/legacy-import/fix-payment-dates.ts            -> DRY RUN (reads DB, writes nothing)
- *   npx tsx scripts/legacy-import/fix-payment-dates.ts --commit   -> applies the fix (ONE transaction)
+ * Sets Payment.paidAt from the TXN column of the old-software Payments report
+ * (instead of the membership start date), then moves the legacy Invoice.createdAt
+ * (the "Created" date shown on the billing screen) to its earliest payment date.
  *
- * Needs the 3 payment report files in ./legacy-data/ (Invoice_1/2/3.xlsx).
- * Only touches rows created by the legacy import (invoice number LEGACY-*).
+ * Dry run by default. Nothing is written without --commit.
+ *
+ *   npx tsx scripts/legacy-import/fix-payment-dates.ts                      # dry run
+ *   npx tsx scripts/legacy-import/fix-payment-dates.ts --commit
+ *   npx tsx scripts/legacy-import/fix-payment-dates.ts --file legacy-data/new-Payments.xlsx
+ *   npx tsx scripts/legacy-import/fix-payment-dates.ts --overrides legacy-data/date-overrides.csv --commit
+ *
+ * overrides CSV (for payments that are NOT in the payments report, e.g. members 895 and 1214):
+ *   receiptNumber,paidAt
+ *   LEGACY-RC-xxxx,2026-11-30 18:00
+ * paidAt is in IST (India time).
+ *
+ * Run a backup first:
+ *   sudo docker exec fuel-postgres pg_dump -U postgres -d fuel -Fc > ~/fuel_backup_pre_paiddates.dump
  */
-import { PrismaClient, Prisma } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 import * as XLSX from 'xlsx';
-import fs from 'node:fs';
-import path from 'node:path';
-import { buildPaymentFix, DbInvoice, Row } from './legacy-payments-transform';
+import * as fs from 'fs';
 
-// ------------------------------------------------------------------ CONFIG
-const DIR = './legacy-data';
-const FILES = ['Invoice_1.xlsx', 'Invoice_2.xlsx', 'Invoice_3.xlsx'];
-/** old software payment mode -> value stored in Payment.paymentMode (app uses GPay, Cash, UPI, Razorpay) */
-const MODE_MAP: Record<string, string> = {
-  'Google Pay': 'GPay',
-  Cash: 'Cash',
-  Card: 'Card',
-  Account: 'Account',
-  PhonePe: 'UPI',
-  Paytm: 'UPI',
-};
-// ------------------------------------------------------------------------
-
-const COMMIT = process.argv.includes('--commit');
-const OUT = './legacy-output';
 const prisma = new PrismaClient();
-
-const readSheet = (file: string): Row[] => {
-  const wb = XLSX.readFile(path.join(DIR, file));
-  return XLSX.utils.sheet_to_json<Row>(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+const args = process.argv.slice(2);
+const COMMIT = args.includes('--commit');
+const argVal = (k: string) => {
+  const i = args.indexOf(k);
+  return i >= 0 ? args[i + 1] : undefined;
 };
-const inr = (paise: number) => '₹' + (paise / 100).toLocaleString('en-IN');
-const chunks = <T,>(a: T[], n = 500): T[][] =>
-  Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
-const csv = (rows: Record<string, unknown>[]) => {
-  if (!rows.length) return '';
-  const heads = Object.keys(rows[0]);
-  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  return [heads.join(','), ...rows.map((r) => heads.map((h) => esc(r[h])).join(','))].join('\n');
+const FILE = argVal('--file') ?? 'legacy-data/new-Payments.xlsx';
+const OVERRIDES = argVal('--overrides');
+const IST_MS = (5 * 60 + 30) * 60 * 1000;
+
+const MONTHS: Record<string, number> = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
 };
-const table = (rec: Record<string, number>) =>
-  Object.entries(rec).sort().forEach(([k, v]) => console.log('  ', k.padEnd(10), inr(v)));
 
-async function main() {
-  console.log(COMMIT ? '=== COMMIT MODE ===' : '=== DRY RUN (nothing will be written) ===');
-
-  // ---- load imported invoices
-  const rows = await prisma.invoice.findMany({
-    where: { invoiceNumber: { startsWith: 'LEGACY-' } },
-    select: {
-      id: true, memberId: true, packageName: true, finalAmount: true, paidAmount: true,
-      balanceAmount: true, status: true,
-      member: { select: { legacyId: true } },
-      subscription: { select: { id: true, startDate: true, endDate: true } },
-      payments: {
-        where: { receiptNumber: { startsWith: 'LEGACY-RC-' } },
-        select: { id: true, status: true, amount: true, paidAt: true, receiptNumber: true },
-      },
-    },
-  });
-  if (!rows.length) throw new Error('No LEGACY invoices found. Run the member import first.');
-
-  const alreadyFixed = rows.filter((r) => r.payments.some((p) => /^LEGACY-RC-\d+$/.test(p.receiptNumber))).length;
-  if (alreadyFixed > 0) {
-    const msg = `${alreadyFixed} invoices already carry real-date payments (LEGACY-RC-<id>).`;
-    if (COMMIT) throw new Error(msg + ' Refusing to run twice.');
-    console.warn('WARNING: ' + msg);
-  }
-
-  const liveMembers = new Set(
-    (await prisma.invoice.findMany({
-      where: { NOT: { invoiceNumber: { startsWith: 'LEGACY-' } } },
-      select: { memberId: true },
-      distinct: ['memberId'],
-    })).map((x) => x.memberId),
-  );
-
-  const invoices: DbInvoice[] = rows.map((r) => {
-    if (!r.subscription || !r.member.legacyId) throw new Error(`Invoice ${r.id} has no subscription / legacyId`);
-    return {
-      invoiceId: r.id,
-      subscriptionId: r.subscription.id,
-      memberId: r.memberId,
-      legacyId: r.member.legacyId,
-      packageName: r.packageName,
-      startDate: r.subscription.startDate,
-      endDate: r.subscription.endDate,
-      finalAmount: r.finalAmount,
-      paidAmount: r.paidAmount,
-      balanceAmount: r.balanceAmount,
-      invoiceStatus: r.status,
-      payments: r.payments.map((p) => ({ id: p.id, status: p.status, amount: p.amount, paidAt: p.paidAt })),
-      memberHasLiveInvoices: liveMembers.has(r.memberId),
-    };
-  });
-
-  const plan = buildPaymentFix(
-    FILES.map((f) => ({ name: f, rows: readSheet(f) })),
-    invoices,
-    { modeMap: MODE_MAP },
-  );
-
-  // ---- sales rep: staff name -> User (only when exactly one user has that name)
-  const users = await prisma.user.findMany({ select: { id: true, name: true } });
-  const repId = new Map<string, string | null>();
-  for (const staff of new Set(plan.fixes.map((f) => f.staff).filter(Boolean) as string[])) {
-    const hit = users.filter((u) => u.name.trim().toLowerCase() === staff.trim().toLowerCase());
-    repId.set(staff, hit.length === 1 ? hit[0].id : null);
-  }
-
-  // ---- reports
-  fs.mkdirSync(OUT, { recursive: true });
-  fs.writeFileSync(path.join(OUT, 'payment-fix-exceptions.csv'), csv(plan.exceptions));
-  fs.writeFileSync(path.join(OUT, 'unmatched-payments.csv'), csv(plan.unmatched));
-
-  const s = plan.stats;
-  console.log(`\nPayment report: ${s.reportPayments} payments, ${inr(s.reportTotalPaise)} (matches the files' footers)`);
-  console.log(`Imported invoices matched: ${s.matchedInvoices} of ${invoices.length}`);
-  console.log(`  rebuilt with real dates/modes: ${s.rebuilt}`);
-  console.log(`  rebuilt + invoice updated (payment made after the old export): ${s.rebuiltAndUpdated}`);
-  console.log(`  kept as they were: ${s.kept}`);
-  console.log(`Legacy payments: ${invoices.reduce((n, i) => n + i.payments.length, 0)} now -> ${s.paymentsCreated} real payments replace those of the rebuilt invoices`);
-  console.log(`  payments with date only (time unknown, set to 12:00 IST): ${s.dateOnlyPayments}`);
-  console.log('\nRevenue by year (PAID payments)  BEFORE:');
-  table(s.revenueBeforeByYear);
-  console.log('AFTER:');
-  table(s.revenueAfterByYear);
-  console.log('\nNew payments by mode (all statuses):');
-  table(s.byModePaise);
-  console.log('\nSales rep match:', Object.fromEntries(repId));
-  const ec: Record<string, number> = {};
-  plan.exceptions.forEach((e) => (ec[e.type] = (ec[e.type] ?? 0) + 1));
-  console.log('Exceptions:', ec);
-  console.log(`\nNOT imported: ${s.unmatchedPayments} report payments (${inr(s.unmatchedTotalPaise)}) match no imported membership -> unmatched-payments.csv`);
-  console.log(`Reports written to ${OUT}/`);
-
-  if (!COMMIT) {
-    console.log('\nDry run finished. Review, then re-run with --commit.');
-    return;
-  }
-
-  // ------------------------------------------------------------- COMMIT
-  await prisma.$transaction(
-    async (tx) => {
-      const delIds = plan.fixes.flatMap((f) => f.deletePaymentIds);
-      for (const part of chunks(delIds, 1000)) await tx.payment.deleteMany({ where: { id: { in: part } } });
-
-      const newPayments = plan.fixes.flatMap((f) => f.payments);
-      for (const part of chunks(newPayments)) {
-        await tx.payment.createMany({
-          data: part.map((p) => ({
-            id: p.id,
-            receiptNumber: p.receiptNumber,
-            invoiceId: p.invoiceId,
-            memberId: p.memberId,
-            amount: p.amount,
-            paymentMode: p.paymentMode,
-            paymentType: p.paymentType,
-            status: p.status as Prisma.PaymentCreateManyInput['status'],
-            notes: p.notes,
-            paidAt: p.paidAt,
-            createdAt: p.paidAt,
-          })),
-        });
-      }
-
-      for (const f of plan.fixes) {
-        const rep = f.staff ? repId.get(f.staff) ?? null : null;
-        await tx.invoice.update({
-          where: { id: f.invoiceId },
-          data: {
-            createdAt: f.firstPaidAt,
-            updatedAt: f.firstPaidAt,
-            ...(f.staff ? { salesRepName: f.staff, ...(rep ? { salesRepId: rep } : {}) } : {}),
-            ...(f.newPaid !== undefined
-              ? { paidAmount: f.newPaid, balanceAmount: f.newBalance, status: f.newStatus as Prisma.InvoiceUpdateInput['status'] }
-              : {}),
-          },
-        });
-        await tx.subscription.update({
-          where: { id: f.subscriptionId },
-          data: { createdAt: f.firstPaidAt, updatedAt: f.firstPaidAt },
-        });
-      }
-
-      for (const m of plan.memberCreatedAt) {
-        await tx.member.update({ where: { id: m.memberId }, data: { createdAt: m.createdAt, updatedAt: m.createdAt } });
-      }
-
-      // ---- verify inside the transaction; any failure rolls everything back
-      const inv = await tx.invoice.findMany({
-        where: { invoiceNumber: { startsWith: 'LEGACY-' } },
-        select: { id: true, paidAmount: true },
-      });
-      const sums = await tx.payment.groupBy({
-        by: ['invoiceId'],
-        where: { receiptNumber: { startsWith: 'LEGACY-RC-' } },
-        _sum: { amount: true },
-      });
-      const sumBy = new Map(sums.map((x) => [x.invoiceId, x._sum.amount ?? 0]));
-      const broken = inv.filter((i) => (sumBy.get(i.id) ?? 0) !== i.paidAmount);
-      if (broken.length) throw new Error(`Verification failed: ${broken.length} invoices where payments != paidAmount`);
-
-      const paid = await tx.payment.findMany({
-        where: { receiptNumber: { startsWith: 'LEGACY-RC-' }, status: 'PAID' },
-        select: { amount: true, paidAt: true },
-      });
-      const byYear: Record<string, number> = {};
-      for (const p of paid) byYear[String(p.paidAt.getUTCFullYear())] = (byYear[String(p.paidAt.getUTCFullYear())] ?? 0) + p.amount;
-      for (const [y, v] of Object.entries(s.revenueAfterByYear)) {
-        if (byYear[y] !== v) throw new Error(`Verification failed: year ${y} is ${byYear[y]} in DB, expected ${v}`);
-      }
-      console.log('\nVerified inside transaction: every invoice\'s payments add up, yearly revenue equals the plan.');
-    },
-    { timeout: 10 * 60 * 1000, maxWait: 60 * 1000 },
-  );
-
-  console.log('\nCOMMITTED.');
+/** "30-Nov-2026 09:37 PM" (IST) -> UTC Date */
+function parseTxn(s: string): Date | null {
+  const m = s.trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})(?:\s+(\d{1,2}):(\d{2})\s*(AM|PM)?)?$/i);
+  if (!m) return null;
+  let h = m[4] ? parseInt(m[4], 10) : 0;
+  const min = m[5] ? parseInt(m[5], 10) : 0;
+  const ap = m[6]?.toUpperCase();
+  if (ap === 'PM' && h < 12) h += 12;
+  if (ap === 'AM' && h === 12) h = 0;
+  const utc = Date.UTC(+m[3], MONTHS[m[2].toLowerCase()], +m[1], h, min);
+  return new Date(utc - IST_MS);
 }
 
-main()
-  .catch((e) => {
-    console.error('\nFAILED (nothing was written):', e);
-    process.exitCode = 1;
-  })
-  .finally(() => prisma.$disconnect());
+/** "2026-11-30 18:00" (IST) -> UTC Date */
+function parseIso(s: string): Date | null {
+  const m = s.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  if (!m) return null;
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0)) - IST_MS);
+}
+
+const istDay = (d: Date) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10);
+const fmt = (d: Date) => new Date(d.getTime() + IST_MS).toISOString().replace('T', ' ').slice(0, 16);
+
+type Row = {
+  paymentId: string; memberId: string; membership: string;
+  start: string; amountPaise: number; txn: Date;
+};
+
+function readSheet(): Row[] {
+  const wb = XLSX.readFile(FILE, { cellDates: false, raw: false });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, raw: false, defval: '' });
+  const hi = rows.findIndex((r) => String(r[0]).trim().toUpperCase() === 'PAYMENT ID');
+  if (hi < 0) throw new Error('Header row (PAYMENT ID) not found in ' + FILE);
+  const out: Row[] = [];
+  for (const r of rows.slice(hi + 1)) {
+    const memberId = String(r[1]).trim();
+    if (!/^\d+$/.test(memberId)) continue; // skips the footer row
+    const txn = parseTxn(String(r[8]));
+    if (!txn) { console.warn('  ! unreadable TXN, row skipped:', r.join(' | ')); continue; }
+    const st = parseTxn(String(r[4]));
+    out.push({
+      paymentId: String(r[0]).trim(),
+      memberId,
+      membership: String(r[3]).trim(),
+      start: st ? istDay(new Date(st.getTime() + IST_MS)) : '', // calendar date as written
+      amountPaise: Math.round(parseFloat(String(r[6]).replace(/,/g, '')) * 100),
+      txn,
+    });
+  }
+  return out;
+}
+
+type Cand = {
+  paymentId: string; receiptNumber: string; invoiceId: string; invoiceNumber: string;
+  paidAt: Date; startDate: Date | null;
+};
+
+async function main() {
+  console.log(COMMIT ? 'MODE: COMMIT' : 'MODE: DRY RUN (nothing is written)');
+  const sheet = readSheet().sort((a, b) => a.txn.getTime() - b.txn.getTime());
+  console.log(`Sheet rows: ${sheet.length} from ${FILE}`);
+
+  const used = new Set<string>();
+  const updates: { id: string; invoiceId: string; invoiceNumber: string; receipt: string; from: Date; to: Date; why: string }[] = [];
+  const ambiguous: string[] = [];
+  const notFound: string[] = [];
+
+  for (const r of sheet) {
+    const cands = await prisma.$queryRaw<Cand[]>`
+      SELECT p.id AS "paymentId", p."receiptNumber", i.id AS "invoiceId", i."invoiceNumber",
+             p."paidAt", s."startDate"
+      FROM "Payment" p
+      JOIN "Invoice" i ON i.id = p."invoiceId"
+      JOIN "Member" m ON m.id = p."memberId"
+      LEFT JOIN "Subscription" s ON s."invoiceId" = i.id
+      WHERE p."receiptNumber" LIKE 'LEGACY-RC-%'
+        AND m."legacyId" = ${r.memberId}
+        AND p.amount = ${r.amountPaise}
+        AND lower(trim(i."packageName")) = lower(${r.membership})
+      ORDER BY p."paidAt", p.id`;
+    // start date must be within 1 day (timezone slack) when the sheet gives one
+    const near = cands.filter((c) => {
+      if (used.has(c.paymentId)) return false;
+      if (!r.start || !c.startDate) return true;
+      const diff = Math.abs(Date.parse(istDay(c.startDate)) - Date.parse(r.start));
+      return diff <= 86400000;
+    });
+    if (near.length === 0) { notFound.push(`${r.paymentId} member ${r.memberId} ${r.membership} ₹${r.amountPaise / 100}`); continue; }
+    if (near.length > 1 && new Set(near.map((c) => c.invoiceId)).size > 1) {
+      ambiguous.push(`${r.paymentId} member ${r.memberId} ${r.membership} -> ${near.map((c) => c.invoiceNumber).join(', ')}`);
+      continue;
+    }
+    const c = near[0];
+    used.add(c.paymentId);
+    if (c.paidAt.getTime() !== r.txn.getTime()) {
+      updates.push({ id: c.paymentId, invoiceId: c.invoiceId, invoiceNumber: c.invoiceNumber, receipt: c.receiptNumber, from: c.paidAt, to: r.txn, why: 'sheet ' + r.paymentId });
+    }
+  }
+
+  // manual overrides for payments that are not in the report
+  if (OVERRIDES) {
+    const lines = fs.readFileSync(OVERRIDES, 'utf8').split(/\r?\n/).slice(1).filter(Boolean);
+    for (const ln of lines) {
+      const [receipt, when] = ln.split(',').map((x) => x.trim());
+      const to = parseIso(when);
+      if (!to) { console.warn('  ! bad override line:', ln); continue; }
+      const [p] = await prisma.$queryRaw<Cand[]>`
+        SELECT p.id AS "paymentId", p."receiptNumber", i.id AS "invoiceId", i."invoiceNumber", p."paidAt", NULL::timestamp AS "startDate"
+        FROM "Payment" p JOIN "Invoice" i ON i.id = p."invoiceId" WHERE p."receiptNumber" = ${receipt}`;
+      if (!p) { console.warn('  ! override receipt not found:', receipt); continue; }
+      used.add(p.paymentId);
+      if (p.paidAt.getTime() !== to.getTime())
+        updates.push({ id: p.paymentId, invoiceId: p.invoiceId, invoiceNumber: p.invoiceNumber, receipt, from: p.paidAt, to, why: 'override' });
+    }
+  }
+
+  // legacy payments from the new window that no sheet row or override explained
+  const orphans = await prisma.$queryRaw<{ id: string; receiptNumber: string; invoiceNumber: string; name: string; amount: number; paidAt: Date }[]>`
+    SELECT p.id, p."receiptNumber", i."invoiceNumber", i."memberName" AS name, p.amount/100 AS amount, p."paidAt"
+    FROM "Payment" p JOIN "Invoice" i ON i.id = p."invoiceId"
+    WHERE p."receiptNumber" LIKE 'LEGACY-RC-%' AND p."paidAt" >= '2026-11-03'
+    ORDER BY p."paidAt"`;
+  const unexplained = orphans.filter((o) => !used.has(o.id));
+
+  console.log(`\nPayments to change: ${updates.length}`);
+  for (const u of updates.slice(0, 15))
+    console.log(`  ${u.invoiceNumber}  ${fmt(u.from)}  ->  ${fmt(u.to)}  (${u.why})`);
+  if (updates.length > 15) console.log(`  ... and ${updates.length - 15} more`);
+  if (notFound.length) console.log(`\nSheet rows with NO matching payment in DB (${notFound.length}) - these are the known unmatched ones:\n  ` + notFound.join('\n  '));
+  if (ambiguous.length) console.log(`\nAmbiguous, skipped (${ambiguous.length}):\n  ` + ambiguous.join('\n  '));
+
+  const future = unexplained.filter((o) => o.paidAt.getTime() > Date.now());
+  if (future.length) {
+    console.log(`\nPayments dated in the FUTURE (paid date = membership start). They are not in the report; supply a date in the overrides CSV:`);
+    for (const f of future) console.log(`  ${f.receiptNumber},${fmt(f.paidAt)}   ${f.invoiceNumber} ${f.name} ₹${f.amount}`);
+  }
+
+  if (!COMMIT) { console.log('\nDry run only. Re-run with --commit to apply.'); return; }
+
+  await prisma.$transaction(async (tx) => {
+    for (const u of updates)
+      await tx.$executeRaw`UPDATE "Payment" SET "paidAt" = ${u.to} WHERE id = ${u.id}`;
+    const invIds = [...new Set(updates.map((u) => u.invoiceId))];
+    let moved = 0;
+    for (const id of invIds) {
+      moved += await tx.$executeRaw`
+        UPDATE "Invoice" i SET "createdAt" = x.first_paid
+        FROM (SELECT min("paidAt") AS first_paid FROM "Payment" WHERE "invoiceId" = ${id}) x
+        WHERE i.id = ${id} AND i."invoiceNumber" LIKE 'LEGACY-%' AND i."createdAt" <> x.first_paid`;
+    }
+    const [chk] = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM "Payment" p
+      JOIN "Invoice" i ON i.id = p."invoiceId"
+      WHERE i."invoiceNumber" LIKE 'LEGACY-%' AND i."paidAmount" <> (SELECT COALESCE(sum(amount),0) FROM "Payment" WHERE "invoiceId" = i.id)`;
+    if (Number(chk.n) !== 0) throw new Error('Paid totals changed, rolling back');
+    console.log(`\nUpdated ${updates.length} payments, moved ${moved} invoice dates. Verified inside transaction. COMMITTED.`);
+  });
+}
+
+main().catch((e) => { console.error(e); process.exit(1); }).finally(() => prisma.$disconnect());
