@@ -311,9 +311,14 @@ export function buildPlan(
   const existingMap = delta?.existingByLegacyId ?? new Map<string, { id: string; name: string; phone: string; email: string }>();
   const allMasters = readTable(masterRows);
   const ids = new Set<string>();
-  for (const m of allMasters) {
-    if (ids.has(m['MEMBER ID'])) throw new Error(`Duplicate member id ${m['MEMBER ID']} in members file`);
-    ids.add(m['MEMBER ID']);
+  for (let i = allMasters.length - 1; i >= 0; i--) {
+    const id = allMasters[i]['MEMBER ID'];
+    if (ids.has(id)) {
+      // several export files can repeat the same member: harmless when importing only what is new
+      if (opt.delta) { allMasters.splice(i, 1); continue; }
+      throw new Error(`Duplicate member id ${id} in members file`);
+    }
+    ids.add(id);
   }
   // members already in the DB are not created again
   const masters = allMasters.filter((m) => !existingMap.has(m['MEMBER ID']));
@@ -547,6 +552,7 @@ export function buildPlan(
   const subs: SubRow[] = [];
   const existingRows: ImportPlan['existingRows'] = [];
   const seqCounter: Record<number, number> = { ...(delta?.invoiceSeqStart ?? {}) };
+  const batchKeys = new Set<string>();
   for (const s of rawSubs) {
     const r = s.rec;
     const lid = r['MEMBER ID'];
@@ -565,6 +571,8 @@ export function buildPlan(
     const key = norm(raw);
     const def = PLAN_DEFS[key];
     const sKey = subKey(lid, raw, sd, ed);
+    if (delta && batchKeys.has(sKey)) continue; // same membership repeated in another export file
+    batchKeys.add(sKey);
     if (delta?.existingSubKeys.has(sKey)) {
       existingRows.push({ key: sKey, legacyId: lid, rawStatus: r['STATUS'].toUpperCase(), paid: rupees(r['PAID AMP'] || r['PAID AMT']) });
       continue;

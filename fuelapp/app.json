@@ -12,11 +12,16 @@
       "@react-native-community/datetimepicker",
       "expo-secure-store",
       "expo-sqlite",
-      ["react-native-ble-plx", {
-        "isBackgroundEnabled": true,
-        "modes": ["central"],
-        "bluetoothAlwaysPermission": "Fuel connects to your heart rate band during workouts."
-      }]
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": true,
+          "modes": [
+            "central"
+          ],
+          "bluetoothAlwaysPermission": "Fuel connects to your heart rate band during workouts."
+        }
+      ]
     ],
     "splash": {
       "image": "./assets/main.jpg",
@@ -34,7 +39,12 @@
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "package": "com.lqkweqlweqkwe.fuelapp"
+      "package": "com.nmasdase.fuelapp",
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -42,8 +52,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "5402f71d-7932-42e9-895c-191084cfd841"
+        "projectId": "57fc6336-5eb4-4f93-b1b9-6b8e396f142a"
       }
-    }
+    },
+    "owner": "nmasdase"
   }
 }

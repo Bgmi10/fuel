@@ -42,7 +42,22 @@ export interface InvoiceTopUp {
   newStatus: 'FULLY_PAID' | 'PARTIAL_PAID';
 }
 
+/** a payment that was only a placeholder (dated at the start of the membership) is replaced by the real one */
+export interface FallbackReplacement {
+  invoiceId: string;
+  subscriptionId: string;
+  memberId: string;
+  legacyId: string;
+  packageName: string;
+  deletePaymentIds: string[];
+  firstPaidAt: Date;
+  staff: string | null;
+  /** true when the placeholder was the invoice's only money, so the invoice date moves to the real payment date */
+  setInvoiceDate: boolean;
+}
+
 export interface DeltaPaymentPlan {
+  replacements: FallbackReplacement[];
   newPayments: DeltaPay[];
   topUps: InvoiceTopUp[];
   orphans: Record<string, string>[];
@@ -54,6 +69,7 @@ export interface DeltaPaymentPlan {
     newPaymentsTotalPaise: number;
     topUpCount: number;
     topUpTotalPaise: number;
+    replacedCount: number;
     orphanCount: number;
     orphanTotalPaise: number;
     byModePaise: Record<string, number>;
@@ -87,6 +103,7 @@ export function planDeltaPayments(
     newPaymentsTotalPaise: 0,
     topUpCount: 0,
     topUpTotalPaise: 0,
+    replacedCount: 0,
     orphanCount: 0,
     orphanTotalPaise: 0,
     byModePaise: {},
@@ -183,11 +200,52 @@ export function planDeltaPayments(
     dbInvoices.map((i) => [`${i.legacyId}|${norm(i.packageName)}|${isoDate(i.startDate)}|${isoDate(i.endDate)}`, i]),
   );
   const topUps: InvoiceTopUp[] = [];
+  const replacements: FallbackReplacement[] = [];
+  const PLACEHOLDER = 'Legacy payment (not in payment report)';
   for (const [key, list] of [...groups]) {
     const inv = dbByKey.get(key);
     if (!inv) continue;
     groups.delete(key);
     const sumPaise = list.reduce((t, p) => t + p.amount * 100, 0);
+
+    // the DB holds a placeholder payment for this invoice, and the real payment(s) have now arrived
+    const placeholders = inv.payments.filter((p) => (p.notes ?? '').startsWith(PLACEHOLDER));
+    if (placeholders.length && sumPaise === placeholders.reduce((t, p) => t + p.amount, 0)) {
+      const onlyPlaceholders = placeholders.length === inv.payments.length;
+      const rows: DeltaPay[] = list.map((p, i) => {
+        if (p.dateOnly) stats.dateOnlyPayments++;
+        return {
+          id: genId(),
+          receiptNumber: `LEGACY-RC-${p.paymentId}`,
+          invoiceId: inv.invoiceId,
+          memberId: inv.memberId,
+          amount: p.amount * 100,
+          paymentMode: mode(p.mode),
+          paymentType: onlyPlaceholders && i === 0 ? 'INITIAL' : 'BALANCE',
+          status: placeholders[0].status,
+          notes: `Legacy payment #${p.paymentId}${p.remark ? ' | ' + p.remark : ''}`,
+          paidAt: p.at.getTime() > opt.now.getTime() ? opt.now : p.at,
+        } as DeltaPay;
+      });
+      replacements.push({
+        invoiceId: inv.invoiceId,
+        subscriptionId: inv.subscriptionId,
+        memberId: inv.memberId,
+        legacyId: inv.legacyId,
+        packageName: inv.packageName,
+        deletePaymentIds: placeholders.map((p) => p.id),
+        firstPaidAt: rows[0].paidAt,
+        staff: list[0].staff || null,
+        setInvoiceDate: onlyPlaceholders,
+      });
+      for (const r of rows) {
+        newPayments.push(r);
+        count(r);
+      }
+      stats.replacedCount++;
+      ex('PLACEHOLDER_PAYMENT_REPLACED', inv.legacyId, `${inv.packageName}: placeholder replaced by the real payment(s) of ${sumPaise / 100}`);
+      continue;
+    }
     if (inv.invoiceStatus === 'CANCELLED') {
       ex('TOPUP_ON_CANCELLED_INVOICE', inv.legacyId, `${inv.packageName}: ${sumPaise / 100} not applied (invoice is cancelled)`);
       for (const p of list) groups.set(key + '#skipped#' + p.paymentId, [p]);
@@ -255,5 +313,5 @@ export function planDeltaPayments(
     }
   }
 
-  return { newPayments, topUps, orphans, exceptions, stats };
+  return { replacements, newPayments, topUps, orphans, exceptions, stats };
 }

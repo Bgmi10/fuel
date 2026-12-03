@@ -5,9 +5,12 @@
  *   npx tsx scripts/legacy-import/import-delta.ts            -> DRY RUN (reads DB, writes nothing)
  *   npx tsx scripts/legacy-import/import-delta.ts --commit   -> real import, ONE transaction
  *
- * Files (in ./legacy-data/): new-Members.xlsx, new-Memberships.xlsx, new-Payments.xlsx
- * plus the earlier Invoice_1/2/3.xlsx payment reports (they hold payments that were never imported).
- * Safe to run again: anything already in the DB is recognised and skipped.
+ * Files (in ./legacy-data/) are found by name, so a follow-up export is just dropped in:
+ *   members      new-Members*.xlsx        (new-Members.xlsx, new-Members-2.xlsx, ...)
+ *   memberships  new-Memberships*.xlsx
+ *   payments     new-Payments*.xlsx  and the earlier Invoice_1/2/3.xlsx payment reports
+ * Safe to run again: anything already in the DB is recognised and skipped, and placeholder
+ * ("Legacy") payments are replaced as soon as the real payment shows up in a payment report.
  */
 import { PrismaClient, Prisma } from '@prisma/client';
 import * as XLSX from 'xlsx';
@@ -20,9 +23,10 @@ import type { DbInvoice } from './legacy-payments-transform';
 
 // ------------------------------------------------------------------ CONFIG
 const DIR = './legacy-data';
-const MEMBERS_FILE = 'new-Members.xlsx';
-const MEMBERSHIPS_FILE = 'new-Memberships.xlsx';
-const PAYMENT_FILES = ['Invoice_1.xlsx', 'Invoice_2.xlsx', 'Invoice_3.xlsx', 'new-Payments.xlsx'];
+const filesMatching = (re: RegExp) => fs.readdirSync(DIR).filter((f) => re.test(f)).sort();
+const MEMBERS_FILES = () => filesMatching(/^new-Members.*\.xlsx$/i);
+const MEMBERSHIPS_FILES = () => filesMatching(/^new-Memberships.*\.xlsx$/i);
+const PAYMENT_FILES = () => filesMatching(/^(Invoice_\d+|new-Payments.*)\.xlsx$/i);
 const BRANCH_ID = 'cmsue7qvi0000onjeo7iwxyaa';
 const BRANCH_NAME = 'Purasawalkam';
 const INVOICE_YEAR_LABEL = 2026; // invoice numbers continue as LEGACY-2026-0737, 0738, ...
@@ -124,7 +128,7 @@ async function main() {
       paidAmount: true, balanceAmount: true, status: true,
       member: { select: { legacyId: true } },
       subscription: { select: { id: true, startDate: true, endDate: true, status: true } },
-      payments: { select: { id: true, status: true, amount: true, paidAt: true } },
+      payments: { select: { id: true, status: true, amount: true, paidAt: true, notes: true, receiptNumber: true } },
     },
   });
   const dbInvoices: DbInvoice[] = [];
@@ -157,13 +161,16 @@ async function main() {
   const now = new Date();
 
   // ---- plan
-  const plan = buildPlan(readSheet(MEMBERS_FILE), [{ year: INVOICE_YEAR_LABEL, rows: readSheet(MEMBERSHIPS_FILE) }], {
+  const memberFiles = MEMBERS_FILES(), membershipFiles = MEMBERSHIPS_FILES(), paymentFiles = PAYMENT_FILES();
+  if (!memberFiles.length || !membershipFiles.length || !paymentFiles.length) throw new Error(`Missing files in ${DIR}: need new-Members*.xlsx, new-Memberships*.xlsx and payment reports`);
+  console.log('Reading:', { members: memberFiles, memberships: membershipFiles, payments: paymentFiles });
+  const plan = buildPlan(memberFiles.flatMap(readSheet), [{ year: INVOICE_YEAR_LABEL, rows: membershipFiles.flatMap(readSheet) }], {
     branchId: BRANCH_ID, branchName: BRANCH_NAME, today,
     existingMembers: dbMembers.map((m) => ({ id: m.id, phone: m.phone, name: m.name, legacyId: m.legacyId, email: m.email })),
     cancelledPaymentStatus: 'PAID', cancelledAsPaid: true, paymentMode: 'Legacy',
     delta: { existingByLegacyId, existingSubKeys, invoiceSeqStart, priorMaxEndByLegacyId: priorMaxEnd },
   });
-  const pay = planDeltaPayments(plan, PAYMENT_FILES.map((f) => ({ name: f, rows: readSheet(f) })), dbInvoices, { modeMap: MODE_MAP, existingReceipts, now });
+  const pay = planDeltaPayments(plan, paymentFiles.map((f) => ({ name: f, rows: readSheet(f) })), dbInvoices, { modeMap: MODE_MAP, existingReceipts, now });
 
   // safety: no phone/email clash with the DB
   const livePhones = new Set(dbMembers.map((m) => m.phone));
@@ -210,6 +217,7 @@ async function main() {
   console.log(`Memberships to create: ${plan.subs.length}  (already in DB, skipped: ${plan.existingRows.length})`);
   console.log(`Payments to create: ${pay.stats.newPaymentsCount} = ${inr(pay.stats.newPaymentsTotalPaise)}  (already in DB: ${pay.stats.alreadyInDb})`);
   console.log(`  of which balance payments added to existing invoices: ${pay.stats.topUpCount} = ${inr(pay.stats.topUpTotalPaise)}`);
+  console.log(`  placeholder ("Legacy") payments replaced by the real ones: ${pay.stats.replacedCount}`);
   console.log('  by mode:'); table(pay.stats.byModePaise);
   console.log('New collection by month:'); table(revenue);
   console.log(`Outstanding balance on new memberships: ${inr(plan.subs.reduce((t, s) => t + s.balanceAmount, 0))}`);
@@ -257,6 +265,10 @@ async function main() {
       }));
       for (const part of chunks(subscriptions)) await tx.subscription.createMany({ data: part });
 
+      // placeholder payments are removed before the real ones go in
+      const placeholderIds = pay.replacements.flatMap((r) => r.deletePaymentIds);
+      if (placeholderIds.length) await tx.payment.deleteMany({ where: { id: { in: placeholderIds } } });
+
       for (const part of chunks(pay.newPayments)) {
         await tx.payment.createMany({
           data: part.map((p) => ({
@@ -265,6 +277,18 @@ async function main() {
             notes: p.notes, paidAt: p.paidAt, createdAt: p.paidAt,
           })),
         });
+      }
+
+      // invoices / memberships / members now carry the real payment date
+      for (const r of pay.replacements) {
+        if (r.setInvoiceDate) {
+          await tx.invoice.update({ where: { id: r.invoiceId }, data: { createdAt: r.firstPaidAt, updatedAt: r.firstPaidAt, ...(r.staff ? { salesRepName: r.staff } : {}) } });
+          await tx.subscription.update({ where: { id: r.subscriptionId }, data: { createdAt: r.firstPaidAt, updatedAt: r.firstPaidAt } });
+          const mem = await tx.member.findUnique({ where: { id: r.memberId }, select: { createdAt: true } });
+          if (mem && mem.createdAt.getTime() > r.firstPaidAt.getTime()) {
+            await tx.member.update({ where: { id: r.memberId }, data: { createdAt: r.firstPaidAt, updatedAt: r.firstPaidAt } });
+          }
+        }
       }
 
       // balance paid later on an existing invoice
@@ -288,7 +312,7 @@ async function main() {
       }
 
       // ---- verify inside the transaction; any failure rolls everything back
-      const touched = [...plan.subs.map((s) => s.invoiceId), ...pay.topUps.map((t) => t.invoiceId)];
+      const touched = [...plan.subs.map((s) => s.invoiceId), ...pay.topUps.map((t) => t.invoiceId), ...pay.replacements.map((r) => r.invoiceId)];
       const sums = await tx.payment.groupBy({ by: ['invoiceId'], where: { invoiceId: { in: touched } }, _sum: { amount: true } });
       const sumBy = new Map(sums.map((x) => [x.invoiceId, x._sum.amount ?? 0]));
       const inv = await tx.invoice.findMany({ where: { id: { in: touched } }, select: { id: true, paidAmount: true } });

@@ -24,7 +24,7 @@ export interface DbInvoice {
   paidAmount: number;
   balanceAmount: number;
   invoiceStatus: string;
-  payments: { id: string; status: string; amount: number; paidAt: Date }[];
+  payments: { id: string; status: string; amount: number; paidAt: Date; notes?: string | null; receiptNumber?: string }[];
   /** member also has non-legacy (live app) invoices -> never touch the member row */
   memberHasLiveInvoices: boolean;
 }

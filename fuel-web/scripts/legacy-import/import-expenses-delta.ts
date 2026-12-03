@@ -4,7 +4,7 @@
  *   npx tsx scripts/legacy-import/import-expenses-delta.ts            -> DRY RUN
  *   npx tsx scripts/legacy-import/import-expenses-delta.ts --commit   -> real import
  *
- * File: ./legacy-data/new-Expenses.xlsx
+ * File: ./legacy-data/new-Expenses.xlsx   (or a follow-up file: --file=./legacy-data/new-Expenses-2.xlsx)
  * - amounts are stored in PAISE (x100), same as the rest of the app
  * - rows already in the DB (same description + date + amount) are skipped
  * - new rows continue the ids: legacy-exp-0893, legacy-exp-0894, ...
@@ -13,7 +13,8 @@
 import { PrismaClient, Prisma } from '@prisma/client';
 import * as XLSX from 'xlsx';
 
-const FILE = './legacy-data/new-Expenses.xlsx';
+const fileArg = process.argv.find((a) => a.startsWith('--file='));
+const FILE = fileArg ? fileArg.slice(7) : './legacy-data/new-Expenses.xlsx';
 const AMOUNT_MULTIPLIER = 100; // the app stores paise
 const COMMIT = process.argv.includes('--commit');
 const prisma = new PrismaClient();
