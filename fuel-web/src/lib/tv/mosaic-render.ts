@@ -32,7 +32,7 @@ const MIN_LOOP_S = 6;
 const MAX_LOOP_S = 24;
 
 /** Bump to force every cached mosaic to render again (layout or encoder change). */
-const PROFILE_VERSION = 1;
+const PROFILE_VERSION = 2;
 
 export interface MosaicItem {
   /** null => name-only tile */
@@ -156,14 +156,21 @@ export function fitLoop(durations: number[]): { duration: number; factors: numbe
 }
 
 // ---- ffmpeg ----------------------------------------------------------------------------
+
 function run(cmd: string, args: string[], timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
+    const started = Date.now();
     const child = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
 
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString()).slice(-4000);
+      stderr = (stderr + chunk.toString()).slice(-8000);
     });
 
     child.on("error", (error) => {
@@ -171,17 +178,28 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<void> {
       reject(error);
     });
 
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       clearTimeout(timer);
+
+      const elapsed = ((Date.now() - started) / 1000).toFixed(1);
+
+      console.log(
+        `[mosaic] process finished: code=${code}, signal=${signal}, timeout=${timedOut}, elapsed=${elapsed}s`
+      );
 
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error(`${cmd} exited ${code}: ${stderr}`));
+        reject(
+          new Error(
+            `${cmd} exited code=${code}, signal=${signal}, timeout=${timedOut}: ${stderr}`
+          )
+        );
       }
     });
   });
 }
+
 
 function probeDuration(file: string): Promise<number> {
   return new Promise((resolve) => {
@@ -278,7 +296,9 @@ export async function renderMosaic(
       "-filter_complex", filter,
       "-map", "[v]",
       "-t", duration.toFixed(3),
-      "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+      "-c:v", "libx264",
+"-threads:v", String(threads),
+"-profile:v", "main", "-level", "3.1",
       "-preset", "veryfast", "-crf", "23", "-maxrate", "2500k", "-bufsize", "5000k",
       "-g", String(FPS * 2), "-keyint_min", String(FPS * 2), "-sc_threshold", "0",
       "-an", "-movflags", "+faststart",
