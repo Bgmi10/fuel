@@ -1,231 +1,239 @@
-// Pure planning logic: turns legacy rows into Subscription / Invoice / Payment records.
-// No database or file access here, so it can be tested on its own.
-
+/**
+ * legacy-plan.ts  (pure logic, no DB / Excel access)
+ *
+ * Turns the old software's Memberships_<year>.xlsx + Invoice_*.xlsx rows into
+ * Invoice / Subscription / Payment records, following the same conventions as
+ * legacy-transform.ts, legacy-payments-transform.ts and legacy-delta-payments.ts:
+ *   - money in paise (rupees x100)
+ *   - subscription start/end = UTC midnight of the calendar date
+ *   - TXN is India time; "12:00 AM" means date only -> noon IST; nothing dated in the future
+ *   - invoice  LEGACY-<year>-<seq>, receipt LEGACY-RC-<old payment id>
+ *   - "paid + balance is the truth", cancelled memberships keep their money (invoice FULLY_PAID)
+ *   - REFUNDED membership -> REFUNDED payment, invoice CANCELLED
+ *   - payment rows missing from the report -> one "Legacy" placeholder payment for the difference
+ *   - payments that match no membership are listed, never guessed
+ */
 export type RawSub = {
-    src: string; id: string; plan: string; start: string; end: string;
-    bal: number; status: string; act: number; fin: number; paid: number;
+    year: number; seq: number; rowNo: number;
+    id: string; plan: string; start: string; end: string;
+    bal: number; status: string; act: number; disc: number; paid: number;
   };
   export type RawPay = {
     pid: string; id: string; plan: string; start: string; end: string;
-    amt: number; mode: string; txn: string; staff: string; rem: string;
+    amt: number; mode: string; txn: string; staff: string; rem: string; file: string;
   };
   export type MemberInfo = { id: string; legacyId: string | null; name: string; phone: string; email: string | null };
-  export type PkgInfo = { id: string; name: string; durationInDays: number; price: number; usageType: string; serviceName: string };
+  export type PkgInfo = { id: string; name: string; durationInDays: number; usageType: string; serviceName: string };
   export type SubCatInfo = { id: string; name: string; serviceName: string };
-  export type Issue = { level: "ERROR" | "WARN" | "INFO"; code: string; ref: string };
+  export type Issue = { type: string; legacyId: string; detail: string };
   
-  const MONTHS: Record<string, string> = {
-    jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
-    jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12",
+  export const MODE_MAP: Record<string, string> = {
+    "Google Pay": "GPay", Cash: "Cash", Card: "Card", Account: "Account", PhonePe: "UPI", Paytm: "UPI",
   };
   
-  // All legacy dates are Asia/Kolkata. Start = 00:00 IST, end = 23:59:59.999 IST.
-  export function parseDate(s: string, endOfDay = false): Date | null {
-    const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(s.trim());
-    if (!m || !MONTHS[m[2].toLowerCase()]) return null;
-    const t = endOfDay ? "23:59:59.999" : "00:00:00.000";
-    return new Date(`${m[3]}-${MONTHS[m[2].toLowerCase()]}-${m[1].padStart(2, "0")}T${t}+05:30`);
-  }
+  const MONTHS: Record<string, number> = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+  const IST_MS = 330 * 60000;
+  const DAY = 86400000;
   
-  export function parseTxn(s: string): Date | null {
-    const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(s.trim());
-    if (!m || !MONTHS[m[2].toLowerCase()]) return null;
+  export const norm = (s: string) => s.toUpperCase().replace(/\s+/g, " ").replace(/\s*-\s*/g, " - ").trim();
+  
+  type YMD = { y: number; m: number; d: number };
+  export function parseDay(v: string): YMD | null {
+    const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(v.trim());
+    if (!m || MONTHS[m[2].toUpperCase()] === undefined) return null;
+    return { y: Number(m[3]), m: MONTHS[m[2].toUpperCase()], d: Number(m[1]) };
+  }
+  const utcMidnight = (x: YMD) => new Date(Date.UTC(x.y, x.m, x.d));
+  const noonIST = (x: YMD) => new Date(Date.UTC(x.y, x.m, x.d, 6, 30));
+  const iso = (x: YMD) => `${x.y}-${String(x.m + 1).padStart(2, "0")}-${String(x.d).padStart(2, "0")}`;
+  
+  /** "19-Nov-2026 08:33 PM" (IST) -> UTC. "12:00 AM" is date only -> noon IST. */
+  export function parseTxn(v: string): { at: Date; dateOnly: boolean } | null {
+    const m = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(v.trim());
+    if (!m || MONTHS[m[2].toUpperCase()] === undefined) return null;
+    const y = Number(m[3]), mo = MONTHS[m[2].toUpperCase()], d = Number(m[1]);
     let h = Number(m[4]) % 12;
     if (m[6].toUpperCase() === "PM") h += 12;
-    return new Date(`${m[3]}-${MONTHS[m[2].toLowerCase()]}-${m[1].padStart(2, "0")}T${String(h).padStart(2, "0")}:${m[5]}:00.000+05:30`);
+    const min = Number(m[5]);
+    if (h === 0 && min === 0) return { at: new Date(Date.UTC(y, mo, d, 6, 30)), dateOnly: true };
+    return { at: new Date(Date.UTC(y, mo, d, h, min) - IST_MS), dateOnly: false };
   }
   
-  const paise = (rupees: number) => Math.round(rupees * 100);
-  const keyOf = (id: string, plan: string, start: string, end: string) =>
-    [id, plan, start, end].map((v) => v.trim().toLowerCase()).join("|");
+  const paise = (r: number) => Math.round(r * 100);
   
-  function subCategoryName(planName: string, serviceName: string): string | null {
-    const p = planName.toLowerCase();
-    if (serviceName === "Yoga") {
-      const offline = p.includes("offline"), online = p.includes("online");
+  function subCategoryName(plan: string, service: string): string | null {
+    const p = plan.toLowerCase();
+    if (service === "Yoga") {
+      const off = p.includes("offline"), on = p.includes("online");
       const three = /3\s*days/.test(p), five = /5\s*days/.test(p);
-      if (offline && three) return "Yoga Offline (3D/Week)";
-      if (offline && five) return "Yoga Offline";
-      if (online && three) return "Yoga Online (3D/Week)";
-      if (online && five) return "Yoga Online";
+      if (off && three) return "Yoga Offline (3D/Week)";
+      if (off && five) return "Yoga Offline";
+      if (on && three) return "Yoga Online (3D/Week)";
+      if (on && five) return "Yoga Online";
       return null;
     }
-    if (serviceName === "Functional Training") return p.startsWith("fitness") ? "Fitness (legacy)" : "Gym";
+    if (service === "Functional Training") return p.startsWith("fitness") ? "Fitness (legacy)" : "Gym";
     return null;
   }
+  // plans whose real length varies per sale: use end - start + 1 for the snapshot
+  const FLEXIBLE = new Set(["FUEL FLEX TRANSFER", "PERSONAL TRAINING"]);
   
-  const STATUS_MAP: Record<string, "ACTIVE" | "EXPIRED" | "CANCELLED"> = {
-    ACTIVE: "ACTIVE", INACTIVE: "EXPIRED", CANCELLED: "CANCELLED", REFUNDED: "CANCELLED",
+  type PayOut = {
+    id: string; receiptNumber: string; invoiceId: string; memberId: string; amount: number;
+    paymentMode: string; paymentType: "INITIAL" | "BALANCE"; status: string; notes: string; paidAt: Date;
   };
-  
-  type Group = {
-    key: string; member: MemberInfo; pkg: PkgInfo; row: RawSub | null;
-    plan: string; start: string; end: string; pays: RawPay[];
+  type SubOut = {
+    key: string; legacyId: string; memberId: string; rawPlan: string; start: Date; end: Date; createdAt: Date;
+    status: "ACTIVE" | "EXPIRED" | "CANCELLED"; intent: "NEW" | "EXTEND";
+    packageAmount: number; discountAmount: number; finalAmount: number; paidAmount: number; balanceAmount: number;
+    invoiceStatus: "PENDING" | "PARTIAL_PAID" | "FULLY_PAID" | "CANCELLED";
+    paymentStatus: "PAID" | "REFUNDED" | null;
+    invoiceNumber: string; placeholderReceipt: string; invoiceId: string; subscriptionId: string;
+    pkg: PkgInfo; days: number; notes: string; salesRepName: string | null; member: MemberInfo; subCategoryId: string | null;
   };
   
   export function buildPlan(input: {
-    subs: RawSub[]; pays: RawPay[]; members: MemberInfo[]; packages: PkgInfo[];
-    subCats: SubCatInfo[]; branch: { id: string; name: string }; newId: () => string;
+    subs: RawSub[]; pays: RawPay[]; members: MemberInfo[]; packages: PkgInfo[]; subCats: SubCatInfo[];
+    branch: { id: string; name: string }; newId: () => string; today: Date; now: Date;
   }) {
-    const { subs, pays, members, packages, subCats, branch, newId } = input;
+    const { subs, pays, members, packages, subCats, branch, newId, today, now } = input;
     const issues: Issue[] = [];
-    const add = (level: Issue["level"], code: string, ref: string) => issues.push({ level, code, ref });
+    const ex = (type: string, legacyId: string, detail: string) => issues.push({ type, legacyId, detail });
   
     const memberByLegacy = new Map(members.filter((m) => m.legacyId).map((m) => [m.legacyId as string, m]));
-    const pkgByName = new Map<string, PkgInfo[]>();
-    for (const p of packages) {
-      const k = p.name.trim().toLowerCase();
-      pkgByName.set(k, [...(pkgByName.get(k) || []), p]);
-    }
+    const pkgByNorm = new Map<string, PkgInfo[]>();
+    for (const p of packages) pkgByNorm.set(norm(p.name), [...(pkgByNorm.get(norm(p.name)) ?? []), p]);
     const catId = (service: string, name: string | null) =>
       name ? subCats.find((c) => c.serviceName === service && c.name === name)?.id ?? null : null;
   
-    const findPkg = (plan: string, ref: string): PkgInfo | null => {
-      const list = pkgByName.get(plan.trim().toLowerCase()) || [];
-      if (list.length === 0) { add("ERROR", "NO_PACKAGE:" + plan, ref); return null; }
-      if (list.length > 1) { add("ERROR", "AMBIGUOUS_PACKAGE:" + plan, ref); return null; }
-      return list[0];
-    };
-  
-    // 1. Group payments by membership key
-    const groups = new Map<string, Group>();
-    for (const s of subs) {
-      const key = keyOf(s.id, s.plan, s.start, s.end);
-      const ref = `member ${s.id} / ${s.plan} / ${s.start}`;
-      if (groups.has(key)) { add("ERROR", "DUPLICATE_MEMBERSHIP_KEY", ref); continue; }
-      const member = memberByLegacy.get(s.id);
-      if (!member) { add("ERROR", "MEMBER_NOT_IN_DB", ref); continue; }
-      const pkg = findPkg(s.plan, ref);
-      if (!pkg) continue;
-      groups.set(key, { key, member, pkg, row: s, plan: s.plan, start: s.start, end: s.end, pays: [] });
-    }
-    let syntheticCount = 0;
+    // ---- payments grouped by membership key (zero amounts ignored, like the reference scripts)
+    const groups = new Map<string, (RawPay & { at: Date; dateOnly: boolean })[]>();
     for (const p of pays) {
-      const key = keyOf(p.id, p.plan, p.start, p.end);
-      const ref = `payment ${p.pid} / member ${p.id}`;
-      let g = groups.get(key);
-      if (!g) {
-        const member = memberByLegacy.get(p.id);
-        if (!member) { add("ERROR", "PAYMENT_MEMBER_NOT_IN_DB", ref); continue; }
-        const pkg = findPkg(p.plan, ref);
-        if (!pkg) continue;
-        g = { key, member, pkg, row: null, plan: p.plan, start: p.start, end: p.end, pays: [] };
-        groups.set(key, g);
-        syntheticCount++;
-        add("INFO", "SUBSCRIPTION_CREATED_FROM_PAYMENT_ONLY", `member ${p.id} / ${p.plan} / ${p.start}`);
-      }
-      g.pays.push(p);
+      const sd = parseDay(p.start), ed = parseDay(p.end), t = parseTxn(p.txn);
+      if (!sd || !ed || !t) { ex("UNREADABLE_PAYMENT_ROW", p.id, `payment ${p.pid}: start/end/TXN not readable`); continue; }
+      if (p.amt <= 0) { ex("ZERO_AMOUNT_PAYMENT", p.id, `payment ${p.pid} (${p.plan}) amount ${p.amt} ignored`); continue; }
+      const key = `${p.id}|${norm(p.plan)}|${iso(sd)}|${iso(ed)}`;
+      groups.set(key, [...(groups.get(key) ?? []), { ...p, at: t.at, dateOnly: t.dateOnly }]);
     }
+    for (const l of groups.values()) l.sort((a, b) => a.at.getTime() - b.at.getTime() || Number(a.pid) - Number(b.pid));
   
-    // 2. Order each member's subscriptions to decide intent (first = NEW, later = EXTEND)
-    const byMember = new Map<string, Group[]>();
-    for (const g of groups.values()) byMember.set(g.member.id, [...(byMember.get(g.member.id) || []), g]);
-    const intentOf = new Map<string, "NEW" | "EXTEND">();
-    for (const list of byMember.values()) {
-      list.sort((a, b) => (parseDate(a.start)?.getTime() ?? 0) - (parseDate(b.start)?.getTime() ?? 0));
-      list.forEach((g, i) => intentOf.set(g.key, i === 0 ? "NEW" : "EXTEND"));
-    }
+    const out: SubOut[] = [];
+    const payments: PayOut[] = [];
+    const seenKeys = new Set<string>();
+    const stats = { dateOnlyPayments: 0, placeholders: 0, laterPaymentApplied: 0, membershipPaidPaise: 0 };
   
-    const subscriptions: any[] = [];
-    const invoices: any[] = [];
-    const payments: any[] = [];
-    const usedInvoiceNumbers = new Set<string>();
-    const usedReceipts = new Set<string>();
-    const stats = { finalPriceFilled: 0, finalPriceRaised: 0, balanceWrittenOff: 0, refunded: 0, noPaymentRows: 0 };
+    for (const r of subs) {
+      const sd = parseDay(r.start), ed = parseDay(r.end);
+      const ref = `${r.year} file row ${r.rowNo}`;
+      if (!sd || !ed || utcMidnight(ed) < utcMidnight(sd)) { ex("BAD_DATE", r.id, `${ref}: start="${r.start}" end="${r.end}" skipped`); continue; }
+      const member = memberByLegacy.get(r.id);
+      if (!member) { ex("MEMBER_NOT_IN_DB", r.id, `${ref} ${r.plan} skipped`); continue; }
+      const list = pkgByNorm.get(norm(r.plan)) ?? [];
+      if (list.length !== 1) { ex(list.length ? "AMBIGUOUS_PACKAGE" : "NO_PACKAGE", r.id, `${ref}: ${r.plan}`); continue; }
+      const pkg = list[0];
+      const key = `${r.id}|${norm(r.plan)}|${iso(sd)}|${iso(ed)}`;
+      if (seenKeys.has(key)) { ex("DUPLICATE_MEMBERSHIP", r.id, `${ref}: ${r.plan} ${r.start} repeated, skipped`); continue; }
+      seenKeys.add(key);
   
-    for (const g of groups.values()) {
-      const r = g.row;
-      const ref = `member ${g.member.legacyId} / ${g.plan} / ${g.start}`;
-      const start = parseDate(g.start), end = parseDate(g.end, true);
-      if (!start || !end) { add("ERROR", "BAD_DATE", ref); continue; }
+      const raw = r.status.toUpperCase();
+      const { act, disc, paid, bal } = r;
+      stats.membershipPaidPaise += paise(paid);
   
-      const ps = [...g.pays].sort((a, b) => {
-        const da = parseTxn(a.txn)?.getTime() ?? start.getTime();
-        const db = parseTxn(b.txn)?.getTime() ?? start.getTime();
-        return da - db || Number(a.pid) - Number(b.pid);
+      // money: what was paid + what is still owed is the truth
+      const cancelledPaid = raw === "CANCELLED" && paid > 0;
+      const fin = cancelledPaid ? paid : paid > 0 || bal > 0 ? paid + bal : disc;
+      if (fin !== disc) ex("AMOUNT_ADJUSTED", r.id, `${r.year} ${r.plan}: discounted=${disc} paid=${paid} balance=${bal} -> final=${fin}`);
+      const pkgAmt = Math.max(act, fin);
+  
+      let status: SubOut["status"];
+      if (raw === "CANCELLED" || raw === "REFUNDED") status = "CANCELLED";
+      else if (raw === "ACTIVE") {
+        status = utcMidnight(ed) >= today ? "ACTIVE" : "EXPIRED";
+        if (status === "EXPIRED") ex("ACTIVE_BUT_ENDED", r.id, `${r.plan} ended ${iso(ed)} -> EXPIRED`);
+      } else if (raw === "INACTIVE" && utcMidnight(sd) >= today) status = "ACTIVE"; // queued renewal, not started yet
+      else if (raw === "INACTIVE") status = "EXPIRED";
+      else { ex("UNKNOWN_STATUS", r.id, `${ref}: "${r.status}" skipped`); continue; }
+  
+      let invoiceStatus: SubOut["invoiceStatus"];
+      let balance = bal;
+      if (cancelledPaid) { invoiceStatus = "FULLY_PAID"; balance = 0; }
+      else if (status === "CANCELLED") { invoiceStatus = "CANCELLED"; balance = 0; }
+      else if (balance > 0) invoiceStatus = paid > 0 ? "PARTIAL_PAID" : "PENDING";
+      else invoiceStatus = fin === 0 || paid > 0 ? "FULLY_PAID" : "PENDING";
+  
+      let paymentStatus: SubOut["paymentStatus"] = null;
+      if (paid > 0) {
+        paymentStatus = raw === "REFUNDED" ? "REFUNDED" : "PAID";
+        if (status === "CANCELLED") ex("CANCELLED_WITH_PAYMENT", r.id, `${r.year} ${r.plan}: paid ${paid} on ${raw} membership -> payment ${paymentStatus}`);
+      }
+  
+      const days = FLEXIBLE.has(norm(r.plan)) ? Math.round((utcMidnight(ed).getTime() - utcMidnight(sd).getTime()) / DAY) + 1 : pkg.durationInDays;
+      const seq4 = String(r.seq).padStart(4, "0");
+      const s: SubOut = {
+        key, legacyId: r.id, memberId: member.id, rawPlan: r.plan, start: utcMidnight(sd), end: utcMidnight(ed), createdAt: noonIST(sd),
+        status, intent: "NEW", packageAmount: paise(pkgAmt), discountAmount: paise(pkgAmt - fin), finalAmount: paise(fin),
+        paidAmount: paise(paid), balanceAmount: paise(balance), invoiceStatus, paymentStatus,
+        invoiceNumber: `LEGACY-${r.year}-${seq4}`, placeholderReceipt: `LEGACY-RC-${r.year}-${seq4}`,
+        invoiceId: newId(), subscriptionId: newId(), pkg, days, member, salesRepName: null,
+        subCategoryId: catId(pkg.serviceName, subCategoryName(pkg.name, pkg.serviceName)),
+        notes: `Legacy import (${r.year} file, row ${r.rowNo}). Original: actual=${act}, discounted=${disc}, paid=${paid}, balance=${bal}, status=${raw}`,
+      };
+  
+      // ---- payments of this membership
+      const list2 = groups.get(key) ?? [];
+      groups.delete(key);
+      const pstatus = s.paymentStatus ?? "PAID";
+      const rows: PayOut[] = list2.map((p, i) => {
+        if (p.dateOnly) stats.dateOnlyPayments++;
+        return {
+          id: newId(), receiptNumber: `LEGACY-RC-${p.pid}`, invoiceId: s.invoiceId, memberId: s.memberId, amount: paise(p.amt),
+          paymentMode: MODE_MAP[p.mode] ?? (p.mode || "Unknown"), paymentType: i === 0 ? "INITIAL" : "BALANCE", status: pstatus,
+          notes: `Legacy payment #${p.pid}${p.rem ? " | " + p.rem : ""}`, paidAt: p.at,
+        };
       });
-      const ledger = ps.reduce((t, p) => t + p.amt, 0);
-      const legacyStatus = r ? r.status.toUpperCase() : "ACTIVE";
-      const status = STATUS_MAP[legacyStatus];
-      if (!status) { add("ERROR", "UNKNOWN_STATUS:" + legacyStatus, ref); continue; }
-      const refunded = legacyStatus === "REFUNDED";
-  
-      // Prices (rupees here, converted to paise at the end)
-      const notes: string[] = [`Legacy member ${g.member.legacyId}`];
-      let actual = r ? r.act : 0;
-      let final = r ? r.fin : ledger;
-      let balance = r ? r.bal : 0;
-      if (r && final === 0 && r.paid > 0) {
-        final = actual > 0 ? actual : r.paid;
-        stats.finalPriceFilled++;
-        notes.push("Legacy discounted price was blank; used actual/paid amount");
-      }
-      if (!refunded && ledger > final) {
-        stats.finalPriceRaised++;
-        notes.push(`Legacy price ${final}, payments total ${ledger}; price raised to match`);
-        final = ledger;
-      }
-      if (!r) notes.push("Created from invoice rows only (membership not in legacy membership export)");
-      if (refunded) {
-        stats.refunded++;
-        balance = 0;
-        notes.push(`REFUNDED in legacy. Legacy paid amount ${r!.paid}; payment rows total ${ledger}`);
-      } else if (r && balance === 0 && ledger < final) {
-        stats.balanceWrittenOff++;
-        notes.push(`Legacy balance 0 but payments (${ledger}) are below price (${final}); treated as written off`);
-      }
-      if (r && ps.length === 0 && r.paid > 0) {
-        stats.noPaymentRows++;
-        notes.push(`Legacy paid ${r.paid} but no payment rows exist; no payment imported`);
-        add("WARN", "PAID_BUT_NO_PAYMENT_ROWS", ref);
-      }
-      const remarks = [...new Set(ps.map((p) => p.rem.trim()).filter(Boolean))];
-      if (remarks.length) notes.push("Remarks: " + remarks.join("; "));
-      const staffNames = [...new Set(ps.map((p) => p.staff.trim()).filter(Boolean))];
-      if (staffNames.length > 1) notes.push("Staff on payments: " + staffNames.join(", "));
-  
-      const packageAmount = Math.max(actual, final);
-      const discount = Math.max(0, packageAmount - final);
-      const paidAmount = refunded ? ledger : ledger;
-      const invStatus = refunded ? "CANCELLED" : balance > 0 ? (ledger > 0 ? "PARTIAL_PAID" : "PENDING") : "FULLY_PAID";
-  
-      let invoiceNumber = ps.length ? `LEG-${ps[0].pid}` : `LEG-M${g.member.legacyId}-${start.toISOString().slice(0, 10).replace(/-/g, "")}`;
-      while (usedInvoiceNumbers.has(invoiceNumber)) invoiceNumber += "-X";
-      usedInvoiceNumbers.add(invoiceNumber);
-  
-      const createdAt = (ps.length ? parseTxn(ps[0].txn) : null) ?? start;
-      const subId = newId(), invId = newId();
-      const subCategoryId = catId(g.pkg.serviceName, subCategoryName(g.pkg.name, g.pkg.serviceName));
-  
-      subscriptions.push({
-        id: subId, memberId: g.member.id, branchId: branch.id, packageId: g.pkg.id, subCategoryId,
-        serviceName: g.pkg.serviceName, packageName: g.pkg.name, packageDurationInDays: g.pkg.durationInDays,
-        originalPrice: paise(packageAmount), finalPrice: paise(final), branchName: branch.name,
-        usageType: g.pkg.usageType, startDate: start, endDate: end, status, createdAt,
-      });
-      invoices.push({
-        id: invId, invoiceNumber, memberId: g.member.id, branchId: branch.id, packageId: g.pkg.id, subCategoryId,
-        linkedSubscriptionId: subId, salesRepName: staffNames[0] ?? null, intent: intentOf.get(g.key) ?? "NEW",
-        serviceName: g.pkg.serviceName, packageName: g.pkg.name, packageDurationInDays: g.pkg.durationInDays,
-        branchName: branch.name, memberName: g.member.name, memberPhone: g.member.phone, memberEmail: g.member.email,
-        packageAmount: paise(packageAmount), discountAmount: paise(discount), finalAmount: paise(final),
-        paidAmount: paise(paidAmount), balanceAmount: paise(balance), status: invStatus,
-        notes: notes.join(" | "), createdAt,
-      });
-      ps.forEach((p, i) => {
-        let receiptNumber = `LEG-${p.pid}`;
-        if (usedReceipts.has(receiptNumber)) { add("ERROR", "DUPLICATE_RECEIPT", receiptNumber); return; }
-        usedReceipts.add(receiptNumber);
-        const paidAt = parseTxn(p.txn) ?? start;
-        if (!parseTxn(p.txn)) add("WARN", "BAD_TXN_DATE_USED_START", `payment ${p.pid}`);
-        payments.push({
-          receiptNumber, invoiceId: invId, memberId: g.member.id, amount: paise(p.amt),
-          paymentMode: p.mode.trim() || "Unknown", paymentType: i === 0 ? "INITIAL" : "BALANCE", status: "PAID",
-          notes: [p.rem.trim(), p.staff.trim() ? `Staff: ${p.staff.trim()}` : ""].filter(Boolean).join(" | ") || null,
-          paidAt, createdAt: paidAt,
+      const sum = rows.reduce((t, x) => t + x.amount, 0);
+      if (sum > s.paidAmount) {
+        const newFinal = Math.max(s.finalAmount, sum);
+        stats.laterPaymentApplied++;
+        ex("LATER_PAYMENT_APPLIED", s.legacyId, `${s.rawPlan}: paid ${s.paidAmount / 100} -> ${sum / 100}`);
+        s.paidAmount = sum; s.finalAmount = newFinal;
+        s.packageAmount = Math.max(s.packageAmount, newFinal); s.discountAmount = s.packageAmount - newFinal;
+        if (s.invoiceStatus !== "CANCELLED" && s.invoiceStatus !== "FULLY_PAID") {
+          s.balanceAmount = newFinal - sum;
+          s.invoiceStatus = s.balanceAmount === 0 ? "FULLY_PAID" : "PARTIAL_PAID";
+        }
+        s.paymentStatus = s.paymentStatus ?? "PAID";
+      } else if (sum < s.paidAmount) {
+        const diff = s.paidAmount - sum;
+        stats.placeholders++;
+        ex("PAYMENT_NOT_IN_REPORT", s.legacyId, `${s.rawPlan}: ${diff / 100} of ${s.paidAmount / 100} has no payment row (mode Legacy, dated at start)`);
+        rows.push({
+          id: newId(), receiptNumber: s.placeholderReceipt, invoiceId: s.invoiceId, memberId: s.memberId, amount: diff,
+          paymentMode: "Legacy", paymentType: rows.length ? "BALANCE" : "INITIAL", status: pstatus,
+          notes: "Legacy payment (not in payment report)", paidAt: s.createdAt,
         });
+      }
+      if (rows.length) { s.createdAt = rows[0].paidAt; s.salesRepName = list2[0]?.staff || null; }
+      if (s.createdAt > now) s.createdAt = now;
+      for (const p of rows) { if (p.paidAt > now) p.paidAt = now; payments.push(p); }
+      out.push(s);
+    }
+  
+    // ---- intent: first membership NEW; later EXTEND when it starts within 30 days of the previous end
+    const byMember = new Map<string, SubOut[]>();
+    for (const s of out) byMember.set(s.legacyId, [...(byMember.get(s.legacyId) ?? []), s]);
+    for (const l of byMember.values()) {
+      l.sort((a, b) => a.start.getTime() - b.start.getTime());
+      let prevEnd = -Infinity;
+      l.forEach((s, i) => {
+        s.intent = i > 0 && s.start.getTime() <= prevEnd + 30 * DAY ? "EXTEND" : "NEW";
+        prevEnd = Math.max(prevEnd, s.end.getTime());
       });
     }
   
-    return { subscriptions, invoices, payments, issues, stats, syntheticCount };
+    // ---- whatever is left matches no membership: listed, never guessed
+    const orphans: RawPay[] = [];
+    for (const l of groups.values()) orphans.push(...l);
+  
+    return { subs: out, payments, issues, orphans, stats };
   }
