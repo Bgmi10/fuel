@@ -17,6 +17,8 @@ export type RawSub = {
     year: number; seq: number; rowNo: number;
     id: string; plan: string; start: string; end: string;
     bal: number; status: string; act: number; disc: number; paid: number;
+    /** built from payment rows because the membership is not in any membership export */
+    synthetic?: boolean;
   };
   export type RawPay = {
     pid: string; id: string; plan: string; start: string; end: string;
@@ -95,6 +97,8 @@ export type RawSub = {
   export function buildPlan(input: {
     subs: RawSub[]; pays: RawPay[]; members: MemberInfo[]; packages: PkgInfo[]; subCats: SubCatInfo[];
     branch: { id: string; name: string }; newId: () => string; today: Date; now: Date;
+    /** create memberships from payment rows that match no membership row (price = amount paid) */
+    fromPayments?: boolean;
   }) {
     const { subs, pays, members, packages, subCats, branch, newId, today, now } = input;
     const issues: Issue[] = [];
@@ -117,12 +121,33 @@ export type RawSub = {
     }
     for (const l of groups.values()) l.sort((a, b) => a.at.getTime() - b.at.getTime() || Number(a.pid) - Number(b.pid));
   
+    // ---- payments with no membership row: optionally build the membership from the payments themselves
+    let allSubs = subs;
+    if (input.fromPayments) {
+      const have = new Set<string>();
+      for (const r of subs) {
+        const sd = parseDay(r.start), ed = parseDay(r.end);
+        if (sd && ed) have.add(`${r.id}|${norm(r.plan)}|${iso(sd)}|${iso(ed)}`);
+      }
+      const extra = [...groups.entries()].filter(([k]) => !have.has(k)).map(([, l]) => l).sort((a, b) => Number(a[0].pid) - Number(b[0].pid));
+      const year = Math.max(...subs.map((x) => x.year));
+      let seq = Math.max(0, ...subs.filter((x) => x.year === year).map((x) => x.seq));
+      const synth: RawSub[] = [];
+      for (const l of extra) {
+        const p = l[0];
+        if (!memberByLegacy.has(p.id)) continue; // stays in the unmatched list
+        const total = l.reduce((t, x) => t + x.amt, 0);
+        synth.push({ year, seq: ++seq, rowNo: 0, id: p.id, plan: p.plan, start: p.start, end: p.end, bal: 0, status: "ACTIVE", act: total, disc: total, paid: total, synthetic: true });
+      }
+      allSubs = [...subs, ...synth];
+    }
+  
     const out: SubOut[] = [];
     const payments: PayOut[] = [];
     const seenKeys = new Set<string>();
     const stats = { dateOnlyPayments: 0, placeholders: 0, laterPaymentApplied: 0, membershipPaidPaise: 0 };
   
-    for (const r of subs) {
+    for (const r of allSubs) {
       const sd = parseDay(r.start), ed = parseDay(r.end);
       const ref = `${r.year} file row ${r.rowNo}`;
       if (!sd || !ed || utcMidnight(ed) < utcMidnight(sd)) { ex("BAD_DATE", r.id, `${ref}: start="${r.start}" end="${r.end}" skipped`); continue; }
@@ -134,6 +159,7 @@ export type RawSub = {
       const key = `${r.id}|${norm(r.plan)}|${iso(sd)}|${iso(ed)}`;
       if (seenKeys.has(key)) { ex("DUPLICATE_MEMBERSHIP", r.id, `${ref}: ${r.plan} ${r.start} repeated, skipped`); continue; }
       seenKeys.add(key);
+      if (r.synthetic) ex("SUBSCRIPTION_FROM_PAYMENTS", r.id, `${r.plan} ${r.start}..${r.end}: built from payments, paid ${r.paid}, price assumed = paid (check for an unpaid balance)`);
   
       const raw = r.status.toUpperCase();
       const { act, disc, paid, bal } = r;
@@ -176,7 +202,9 @@ export type RawSub = {
         invoiceNumber: `LEGACY-${r.year}-${seq4}`, placeholderReceipt: `LEGACY-RC-${r.year}-${seq4}`,
         invoiceId: newId(), subscriptionId: newId(), pkg, days, member, salesRepName: null,
         subCategoryId: catId(pkg.serviceName, subCategoryName(pkg.name, pkg.serviceName)),
-        notes: `Legacy import (${r.year} file, row ${r.rowNo}). Original: actual=${act}, discounted=${disc}, paid=${paid}, balance=${bal}, status=${raw}`,
+        notes: r.synthetic
+          ? `Legacy import: built from payment rows only (membership not in the membership exports). Price taken as amount paid (${paid}); real balance unknown.`
+          : `Legacy import (${r.year} file, row ${r.rowNo}). Original: actual=${act}, discounted=${disc}, paid=${paid}, balance=${bal}, status=${raw}`,
       };
   
       // ---- payments of this membership
