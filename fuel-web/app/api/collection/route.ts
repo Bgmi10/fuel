@@ -1,4 +1,3 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/prisma";
 import { getUserFromRequest } from "@/app/utils/auth";
@@ -8,7 +7,7 @@ const MAX_LIMIT = 100;
 
 /**
  * All "today / this month / this year" boundaries are calculated in
- * Asia/Kolkata (UTC+05:30, no DST), regardless of server timezone.
+ * Asia/Kolkata (UTC+05:30, no DST), regardless of the server timezone.
  */
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -23,6 +22,7 @@ const istNowParts = () => {
 };
 
 // Midnight IST of the given calendar date, as a real instant.
+// Date.UTC normalises overflowing months/days (e.g. month 12 -> next year).
 const istMidnight = (y: number, m: number, d: number) =>
   new Date(Date.UTC(y, m, d) - IST_OFFSET_MS);
 
@@ -31,23 +31,11 @@ const getPeriodRange = (period: string) => {
 
   switch (period) {
     case "today":
-      return {
-        gte: istMidnight(y, m, d),
-        lt: istMidnight(y, m, d + 1),
-      };
-
+      return { gte: istMidnight(y, m, d), lt: istMidnight(y, m, d + 1) };
     case "month":
-      return {
-        gte: istMidnight(y, m, 1),
-        lt: istMidnight(y, m + 1, 1),
-      };
-
+      return { gte: istMidnight(y, m, 1), lt: istMidnight(y, m + 1, 1) };
     case "year":
-      return {
-        gte: istMidnight(y, 0, 1),
-        lt: istMidnight(y + 1, 0, 1),
-      };
-
+      return { gte: istMidnight(y, 0, 1), lt: istMidnight(y + 1, 0, 1) };
     default:
       return null;
   }
@@ -71,34 +59,12 @@ const parseRupeesToPaise = (value: string) => {
   return Math.round(number * 100);
 };
 
-/**
- * Net collection calculation:
- * PAID     = positive collection
- * REFUNDED = negative collection
- *
- * Amounts are stored in paise.
- */
-const calculateNetCollection = (
-  payments: { amount: number; status: string }[]
-) =>
-  payments.reduce(
-    (total, payment) =>
-      total +
-      (payment.status === "REFUNDED"
-        ? -payment.amount
-        : payment.amount),
-    0
-  );
-
 export async function GET(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
 
     if (!user) {
-      return NextResponse.json(
-        { message: "Unauthorized" },
-        { status: 401 }
-      );
+      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -106,17 +72,11 @@ export async function GET(request: NextRequest) {
     const pageParam = Number(searchParams.get("page") || 1);
     const limitParam = Number(searchParams.get("limit") || DEFAULT_LIMIT);
 
-    const page = Math.max(
-      1,
-      Number.isFinite(pageParam) ? pageParam : 1
-    );
+    const page = Math.max(1, Number.isFinite(pageParam) ? pageParam : 1);
 
     const limit = Math.min(
       MAX_LIMIT,
-      Math.max(
-        1,
-        Number.isFinite(limitParam) ? limitParam : DEFAULT_LIMIT
-      )
+      Math.max(1, Number.isFinite(limitParam) ? limitParam : DEFAULT_LIMIT)
     );
 
     const get = (key: string) => searchParams.get(key)?.trim() || "";
@@ -134,7 +94,6 @@ export async function GET(request: NextRequest) {
     const serviceId = get("serviceId");
     const subCategoryId = get("subCategoryId");
     const packageId = get("packageId");
-
     const minAmount = parseRupeesToPaise(get("minAmount"));
     const maxAmount = parseRupeesToPaise(get("maxAmount"));
 
@@ -143,13 +102,11 @@ export async function GET(request: NextRequest) {
      * A branch-bound user is always locked to their branch.
      * Otherwise the selected branch filter is used.
      */
-    const appliedBranchId =
-      user.branchId || requestedBranchId || null;
+    const appliedBranchId = user.branchId || requestedBranchId || null;
 
     /**
-     * Payment has no branchId.
-     * Branch / sales rep / service / subcategory / package / intent
-     * all come through Invoice.
+     * Payment has no branchId. Branch / sales rep / service /
+     * subcategory / package / intent all come through Invoice.
      */
     const invoiceWhere: any = {};
 
@@ -161,53 +118,31 @@ export async function GET(request: NextRequest) {
     if (serviceId) invoiceWhere.package = { serviceId };
 
     /**
-     * Include PAID and REFUNDED transactions.
-     * Refunds are subtracted during aggregation, not excluded.
+     * Every filter EXCEPT the date. The Today / Month / Year cards use
+     * this, so they respond to the other filters but never to the
+     * selected period.
      */
     const baseAnd: any[] = [
-      {
-        status: {
-          in: ["PAID", "REFUNDED"],
-        },
-      },
+      // Collection page only shows successfully paid collections.
+      { status: {
+        in: ["PAID", "REFUNDED"]
+      } },
     ];
 
     if (Object.keys(invoiceWhere).length > 0) {
       baseAnd.push({ invoice: invoiceWhere });
     }
 
-    // Search: member name / phone, receipt number, invoice number.
+    // Search: member name / phone, receipt number, invoice number
     if (search) {
       baseAnd.push({
         OR: [
-          {
-            member: {
-              name: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-          },
-          {
-            member: {
-              phone: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-          },
-          {
-            receiptNumber: {
-              contains: search,
-                mode: "insensitive",
-            },
-          },
+          { member: { name: { contains: search, mode: "insensitive" } } },
+          { member: { phone: { contains: search, mode: "insensitive" } } },
+          { receiptNumber: { contains: search, mode: "insensitive" } },
           {
             invoice: {
-              invoiceNumber: {
-                contains: search,
-                mode: "insensitive",
-              },
+              invoiceNumber: { contains: search, mode: "insensitive" },
             },
           },
         ],
@@ -228,7 +163,7 @@ export async function GET(request: NextRequest) {
 
     /**
      * Date filter for the list.
-     * Manual from/to range wins; otherwise period tab applies.
+     * A manual from/to range wins; otherwise the period tab applies.
      */
     let paidAtFilter: any = null;
 
@@ -241,76 +176,40 @@ export async function GET(request: NextRequest) {
       if (fromDate) paidAtFilter.gte = fromDate;
       if (toDate) paidAtFilter.lte = toDate;
 
-      if (Object.keys(paidAtFilter).length === 0) {
-        paidAtFilter = null;
-      }
+      if (Object.keys(paidAtFilter).length === 0) paidAtFilter = null;
     } else {
       paidAtFilter = getPeriodRange(period);
     }
 
     const where: any = {
-      AND: paidAtFilter
-        ? [...baseAnd, { paidAt: paidAtFilter }]
-        : baseAnd,
+      AND: paidAtFilter ? [...baseAnd, { paidAt: paidAtFilter }] : baseAnd,
     };
 
     const skip = (page - 1) * limit;
 
     /**
-     * Filter option sources.
+     * Filter option sources
      */
-    const paymentModeWhere: any = {
-      status: "PAID",
-    };
+    const paymentModeWhere: any = { status: "PAID" };
 
     if (appliedBranchId) {
-      paymentModeWhere.invoice = {
-        branchId: appliedBranchId,
-      };
+      paymentModeWhere.invoice = { branchId: appliedBranchId };
     }
 
     const staffWhere: any = {};
 
-    if (appliedBranchId) {
-      staffWhere.branchId = appliedBranchId;
-    }
+    if (appliedBranchId) staffWhere.branchId = appliedBranchId;
 
     const serviceWhere: any = appliedBranchId
-      ? {
-          branches: {
-            some: {
-              id: appliedBranchId,
-            },
-          },
-        }
+      ? { branches: { some: { id: appliedBranchId } } }
       : undefined;
 
-    /**
-     * Period aggregate:
-     * Refunds are subtracted from the net collection.
-     */
-    const periodAggregate = async (
-      range: { gte: Date; lt: Date }
-    ) => {
-      const payments = await prisma.payment.findMany({
-        where: {
-          AND: [...baseAnd, { paidAt: range }],
-        },
-        select: {
-          amount: true,
-          status: true,
-        },
+    const periodAggregate = (range: { gte: Date; lt: Date }) =>
+      prisma.payment.aggregate({
+        where: { AND: [...baseAnd, { paidAt: range }] },
+        _sum: { amount: true },
+        _count: { _all: true },
       });
-
-      return {
-        _sum: {
-          amount: calculateNetCollection(payments),
-        },
-        _count: {
-          _all: payments.length,
-        },
-      };
-    };
 
     const todayRange = getPeriodRange("today")!;
     const monthRange = getPeriodRange("month")!;
@@ -330,14 +229,11 @@ export async function GET(request: NextRequest) {
       subCategories,
       packages,
     ] = await Promise.all([
-      // Payment list
       prisma.payment.findMany({
         where,
         skip,
         take: limit,
-        orderBy: {
-          paidAt: "desc",
-        },
+        orderBy: { paidAt: "desc" },
 
         select: {
           id: true,
@@ -350,11 +246,7 @@ export async function GET(request: NextRequest) {
           createdAt: true,
 
           member: {
-            select: {
-              id: true,
-              name: true,
-              phone: true,
-            },
+            select: { id: true, name: true, phone: true },
           },
 
           invoice: {
@@ -367,42 +259,26 @@ export async function GET(request: NextRequest) {
               totalTax: true,
 
               subCategory: {
-                select: {
-                  id: true,
-                  name: true,
-                },
+                select: { id: true, name: true },
               },
 
               salesRep: {
-                select: {
-                  id: true,
-                  name: true,
-                },
+                select: { id: true, name: true },
               },
 
               branch: {
-                select: {
-                  id: true,
-                  name: true,
-                },
+                select: { id: true, name: true },
               },
             },
           },
         },
       }),
 
-      // Total transaction count
-      prisma.payment.count({
-        where,
-      }),
+      prisma.payment.count({ where }),
 
-      // Main collection aggregate - signed net amount
-      prisma.payment.findMany({
+      prisma.payment.aggregate({
         where,
-        select: {
-          amount: true,
-          status: true,
-        },
+        _sum: { amount: true },
       }),
 
       // Period cards
@@ -410,86 +286,45 @@ export async function GET(request: NextRequest) {
       periodAggregate(monthRange),
       periodAggregate(yearRange),
 
-      // Payment modes
+      // Filter options
       prisma.payment.findMany({
         where: paymentModeWhere,
         distinct: ["paymentMode"],
-        select: {
-          paymentMode: true,
-        },
-        orderBy: {
-          paymentMode: "asc",
-        },
+        select: { paymentMode: true },
+        orderBy: { paymentMode: "asc" },
       }),
 
-      // Staff
       prisma.user.findMany({
         where: staffWhere,
-        select: {
-          id: true,
-          name: true,
-        },
-        orderBy: {
-          name: "asc",
-        },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
       }),
 
-      // Branches
       prisma.branch.findMany({
-        where: user.branchId
-          ? { id: user.branchId }
-          : undefined,
-        select: {
-          id: true,
-          name: true,
-        },
-        orderBy: {
-          name: "asc",
-        },
+        where: user.branchId ? { id: user.branchId } : undefined,
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
       }),
 
-      // Services
       prisma.service.findMany({
         where: serviceWhere,
-        select: {
-          id: true,
-          name: true,
-        },
-        orderBy: [
-          { sortOrder: "asc" },
-          { name: "asc" },
-        ],
+        select: { id: true, name: true },
+        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       }),
 
-      // Subcategories
       prisma.serviceSubCategory.findMany({
-        select: {
-          id: true,
-          name: true,
-          serviceId: true,
-        },
-        orderBy: [
-          { sortOrder: "asc" },
-          { name: "asc" },
-        ],
+        select: { id: true, name: true, serviceId: true },
+        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       }),
 
-      // Packages
       prisma.servicePackage.findMany({
-        select: {
-          id: true,
-          name: true,
-          serviceId: true,
-        },
-        orderBy: [
-          { sortOrder: "asc" },
-          { name: "asc" },
-        ],
+        select: { id: true, name: true, serviceId: true },
+        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       }),
     ]);
 
     /**
-     * Flatten branch from payment.invoice.branch
+     * Flatten branch from payment.invoice.branch to payment.branch
      * so the client doesn't need to know the relation structure.
      */
     const data = payments.map((payment) => ({
@@ -500,10 +335,7 @@ export async function GET(request: NextRequest) {
       paymentType: payment.paymentType,
       status: payment.status,
 
-      paidAt: payment.paidAt
-        ? payment.paidAt.toISOString()
-        : null,
-
+      paidAt: payment.paidAt ? payment.paidAt.toISOString() : null,
       createdAt: payment.createdAt.toISOString(),
 
       member: {
@@ -546,11 +378,11 @@ export async function GET(request: NextRequest) {
     const totalPages = Math.ceil(total / limit);
 
     const toStat = (agg: {
-      _sum: { amount: number };
+      _sum: { amount: number | null };
       _count: { _all: number };
     }) => ({
       count: agg._count._all,
-      amount: agg._sum.amount,
+      amount: agg._sum.amount || 0,
     });
 
     return NextResponse.json({
@@ -567,7 +399,7 @@ export async function GET(request: NextRequest) {
 
       summary: {
         totalCount: total,
-        totalAmount: calculateNetCollection(aggregate),
+        totalAmount: aggregate._sum.amount || 0,
       },
 
       periodStats: {
