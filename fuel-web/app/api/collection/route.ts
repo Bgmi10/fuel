@@ -124,7 +124,9 @@ export async function GET(request: NextRequest) {
      */
     const baseAnd: any[] = [
       // Collection page only shows successfully paid collections.
-      { status: "PAID" },
+      { status: {
+        in: ["PAID", "REFUNDED"]
+      } },
     ];
 
     if (Object.keys(invoiceWhere).length > 0) {
