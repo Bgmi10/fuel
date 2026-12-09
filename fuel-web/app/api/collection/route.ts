@@ -204,12 +204,12 @@ export async function GET(request: NextRequest) {
       ? { branches: { some: { id: appliedBranchId } } }
       : undefined;
 
-    const periodAggregate = (range: { gte: Date; lt: Date }) =>
-      prisma.payment.aggregate({
-        where: { AND: [...baseAnd, { paidAt: range }] },
-        _sum: { amount: true },
-        _count: { _all: true },
-      });
+      const periodAggregate = (range: { gte: Date; lt: Date }) =>
+        prisma.payment.aggregate({
+          where: { AND: [...baseAnd, { paidAt: range }, { status: "PAID" }] },
+          _sum: { amount: true },
+          _count: { _all: true },
+        });
 
     const todayRange = getPeriodRange("today")!;
     const monthRange = getPeriodRange("month")!;
@@ -277,7 +277,7 @@ export async function GET(request: NextRequest) {
       prisma.payment.count({ where }),
 
       prisma.payment.aggregate({
-        where,
+        where: { AND: [...(where.AND as any[]), { status: "PAID" }] },
         _sum: { amount: true },
       }),
 
