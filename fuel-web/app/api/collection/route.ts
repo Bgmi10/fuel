@@ -399,7 +399,7 @@ export async function GET(request: NextRequest) {
 
       summary: {
         totalCount: total,
-        totalAmount: aggregate._sum.amount || 0,
+        totalAmount: aggregate._sum.amount ?? 0,
       },
 
       periodStats: {
