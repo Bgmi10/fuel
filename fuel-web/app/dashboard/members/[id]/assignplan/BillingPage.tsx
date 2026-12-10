@@ -49,6 +49,12 @@ declare global {
   }
 }
 
+// "YYYY-MM-DDTHH:mm" in the browser's local time, as datetime-local expects
+const toDateTimeLocal = (date: Date) =>
+  new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
+
 const BillingPage = ({
   services,
   member,
@@ -63,6 +69,8 @@ const BillingPage = ({
 
   const [selectedService, setSelectedService] =
     useState("");
+    const [paidAt, setPaidAt] = useState("");
+
 
 
 
@@ -131,6 +139,13 @@ const BillingPage = ({
    * Service-level Packages
    * ============================================================
    */
+
+  
+// set after mount to avoid a server/client hydration mismatch
+useEffect(() => {
+  setPaidAt(toDateTimeLocal(new Date()));
+}, []);
+
 
   const packages = useMemo(() => {
     if (selectedSubCategoryObj) {
@@ -784,7 +799,10 @@ const BillingPage = ({
           },
           body: JSON.stringify({
             memberId: member.id,
-
+            paidAt:
+            collectedAmount > 0 && paidAt
+              ? new Date(paidAt).toISOString()
+              : null,
             referralId:
               selectedReferral?.id ??
               null,
@@ -848,6 +866,10 @@ const BillingPage = ({
           body: JSON.stringify({
             memberId: member.id,
             subCategoryId: selectedSubCategory,
+            paidAt:
+  collectedAmount > 0 && paidAt
+    ? new Date(paidAt).toISOString()
+    : null,
             ref:
               member.referralCode,
 
@@ -907,6 +929,19 @@ const BillingPage = ({
       );
       return;
     }
+
+
+    if (collectedAmount > 0) {
+      if (!paidAt) {
+        alert("Please select the payment date and time");
+        return;
+      }
+      if (new Date(paidAt) > new Date()) {
+        alert("Payment time cannot be in the future");
+        return;
+      }
+    }
+
 
     if (!startDate || !endDate) {
       alert(
@@ -1741,6 +1776,22 @@ const BillingPage = ({
 
                   </div>
                 </div>
+
+                {collectedAmount > 0 && (
+  <div>
+    <label htmlFor="paidAt" className="text-sm text-neutral-400 mb-2 block">
+      Paid At
+    </label>
+    <input
+      id="paidAt"
+      type="datetime-local"
+      value={paidAt}
+      max={toDateTimeLocal(new Date())}
+      onChange={(e) => setPaidAt(e.target.value)}
+      className="w-full h-14 rounded-2xl bg-neutral-950 border border-neutral-800 px-4 text-white outline-none focus:border-lime-400 [color-scheme:dark]"
+    />
+  </div>
+)}
 
               </div>
 

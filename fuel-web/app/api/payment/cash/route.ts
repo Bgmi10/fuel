@@ -22,7 +22,7 @@ export const POST = async (req: NextRequest) => {
     const {
       branchId,
       memberId,
-
+      paidAt,
       // SERVICE HIERARCHY
       serviceId,
       subCategoryId,
@@ -267,6 +267,17 @@ export const POST = async (req: NextRequest) => {
       const numericPaidAmount =
   Number(paidAmount) || 0;
 
+  const paymentPaidAt = paidAt ? new Date(paidAt) : nowUTC();
+
+if (
+  Number.isNaN(paymentPaidAt.getTime()) ||
+  paymentPaidAt.getTime() > Date.now() + 5 * 60 * 1000 // allow clock drift
+) {
+  return NextResponse.json({
+    success: false,
+    message: "Invalid payment date",
+  });
+}
 
     
 
@@ -455,9 +466,7 @@ export const POST = async (req: NextRequest) => {
             paymentType: "INITIAL",
 
             status: "PAID",
-
-            paidAt: nowUTC(),
-
+            paidAt: paymentPaidAt,
             notes,
           },
         });

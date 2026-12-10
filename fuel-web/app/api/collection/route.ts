@@ -280,8 +280,6 @@ export async function GET(request: NextRequest) {
         where: { AND: [...(where.AND as any[]), { status: "PAID" }] },
         _sum: { amount: true },
       }),
-
-      // Period cards
       periodAggregate(todayRange),
       periodAggregate(monthRange),
       periodAggregate(yearRange),

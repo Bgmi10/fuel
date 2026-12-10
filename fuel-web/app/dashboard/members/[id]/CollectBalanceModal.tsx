@@ -1,7 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, CreditCard, Wallet } from "lucide-react";
+
+import { toDateTimeLocal } from "@/app/utils/paidAt";
 
 declare global {
   interface Window {
@@ -50,7 +52,18 @@ export const CollectBalanceModal = ({
 
   const [amount, setAmount] = useState(
     (balanceAmount / 100).toString()
+    
   );
+  const [paidAt, setPaidAt] = useState("");
+
+
+  useEffect(() => {
+    if (!open) return;
+    setPaidAt(toDateTimeLocal(new Date()));
+    setAmount((balanceAmount / 100).toString()); // avoids a stale amount
+  }, [open, balanceAmount]);
+  
+  // Avoids float values such as 1998.9999999999998
 
   const [notes, setNotes] =
     useState("");
@@ -63,13 +76,16 @@ export const CollectBalanceModal = ({
   const rupeesAmount =
     Number(amount) || 0;
 
-  const paiseAmount =
-    rupeesAmount * 100;
+  const paiseAmount = Math.round(rupeesAmount * 100);
+
+
 
   const handleOfflinePayment =
     async () => {
       try {
         setLoading(true);
+
+        
 
         const res = await fetch(
           "/api/payment/collect-balance/offline",
@@ -84,6 +100,7 @@ export const CollectBalanceModal = ({
             body: JSON.stringify({
               invoiceId,
 
+              paidAt: new Date(paidAt).toISOString() ?? null,
               amount:
                 paiseAmount,
 
@@ -381,6 +398,19 @@ export const CollectBalanceModal = ({
                   )
                 )}
               </select>
+
+              {paymentType === "OFFLINE" && (
+  <div className="mt-2">
+    <label className="text-sm text-neutral-400 block mb-2">Paid At</label>
+    <input
+      type="datetime-local"
+      value={paidAt}
+      max={toDateTimeLocal(new Date())}
+      onChange={(e) => setPaidAt(e.target.value)}
+      className="w-full h-14 rounded-2xl bg-neutral-950 border border-neutral-800 px-4 text-white outline-none focus:border-lime-400 [color-scheme:dark]"
+    />
+  </div>
+)}
 
             </div>
           )}

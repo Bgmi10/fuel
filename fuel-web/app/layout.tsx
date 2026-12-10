@@ -1,8 +1,10 @@
+
 import type { Metadata } from "next";
 import { Montserrat } from "next/font/google";
 import "./globals.css";
-import { Providers } from "./components/Providers"; // 👈 import
+import { Providers } from "./components/Providers";
 import Script from "next/script";
+import ChatwootWidget from "./components/Chat";
 
 const montserrat = Montserrat({
   subsets: ["latin"],
@@ -25,20 +27,25 @@ export default function RootLayout({
       lang="en"
       className={`${montserrat.variable} h-full antialiased`}
     >
-    <head>
-    <link
-  rel="stylesheet"
-  href="https://api.fontshare.com/v2/css?f[]=boxing@400&f[]=clash-grotesk@400,500,600,700&display=swap"
-/>
-    </head>
-      
+      <head>
+        <link
+          rel="stylesheet"
+          href="https://api.fontshare.com/v2/css?f[]=boxing@400&f[]=clash-grotesk@400,500,600,700&display=swap"
+        />
+      </head>
+
       <body className="min-h-full flex flex-col font-sans">
         <Providers>{children}</Providers>
-      </body>
-      <Script
+
+        {/* Chatwoot */}
+       <ChatwootWidget />
+
+        {/* Razorpay */}
+        <Script
           src="https://checkout.razorpay.com/v1/checkout.js"
           strategy="lazyOnload"
         />
+      </body>
     </html>
   );
 }

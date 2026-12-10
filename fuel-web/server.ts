@@ -68,7 +68,7 @@ import {
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME || "0.0.0.0";
-const port = Number(process.env.PORT || 3000);
+const port = Number(process.env.PORT || 3001);
 
 /** A schedule must start within about a second of its time. */
 const SWEEP_INTERVAL_MS = 1_000;
