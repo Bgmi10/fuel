@@ -5,9 +5,8 @@
     "scheme": "fuelapp",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/main.jpg",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
     "plugins": [
       "expo-router",
       "@react-native-community/datetimepicker",
@@ -46,7 +45,6 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#000000"
       },
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "package": "com.nmasdase.fuelapp",
       "permissions": [

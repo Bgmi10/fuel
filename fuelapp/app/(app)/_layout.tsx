@@ -5,12 +5,14 @@ import { useState } from "react";
 import MemberHeader from "./MemberHeader";
 import MemberSidebar from "./MemberSidebar";
 import { useAuth } from "../../src/contexts/AuthContext";
+import { WorkoutSessionProvider } from "../../src/workout/WorkoutSessionProvider";
 
 export default function AppLayout() {
   const { user: member } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   return (
+    <WorkoutSessionProvider>
     <View style={{ flex: 1, flexDirection: "row" }}>
       {/* SIDEBAR (controlled) */}
       {sidebarOpen && (
@@ -27,5 +29,6 @@ export default function AppLayout() {
         <Stack screenOptions={{ headerShown: false }} />
       </View>
     </View>
+    </WorkoutSessionProvider>
   );
 }

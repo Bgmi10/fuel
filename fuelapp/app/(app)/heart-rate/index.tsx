@@ -1,9 +1,8 @@
 // app/(app)/heart-rate/index.tsx
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Pressable,
   ScrollView,
   Text,
   TextInput,
@@ -12,13 +11,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Bluetooth, Heart, Play, Square, Unplug, X } from 'lucide-react-native';
+import { Bluetooth, Heart, History, Play, Square, Unplug, X } from 'lucide-react-native';
 import tw from 'twrnc';
 import { useAuth } from '../../../src/contexts/AuthContext';
-import { useWorkoutSession } from '../../../src/workout/useWorkoutSession';
-import { Profile, mmss } from '../../../src/workout/zones';
+import { mmss } from '../../../src/workout/zones';
+import { useWorkout } from '../../../src/workout/WorkoutSessionProvider';
 
-const USE_MOCK = process.env.EXPO_PUBLIC_MOCK_BAND === '1';
 const ZONE_COLORS = ['#4b5563', '#3b82a6', '#4d8a35', '#b8a02a', '#b03a3a'];
 
 function Tile({
@@ -54,27 +52,20 @@ export default function HeartRateScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const member: any = user;
-  const [bandId, setBandId] = useState('');
+
+  // Shared session owned by WorkoutSessionProvider (mounted in AppLayout).
+  // Leaving this screen does NOT disconnect the band.
+  const w = useWorkout();
+  const { stats } = w;
+
+  const [bandId, setBandId] = useState<string>(w.bandId || '');
 
   const hasBodyData = Number(member?.age) > 0 && Number(member?.weight) > 0;
-
-  // useMemo is required: the hook disconnects the band whenever this object changes identity.
-  const profile = useMemo<Profile>(
-    () => ({
-      age: Number(member?.age) > 0 ? Number(member.age) : 30,
-      weightKg: Number(member?.weight) > 0 ? Number(member.weight) : 70,
-      sex: String(member?.gender ?? '').toLowerCase().startsWith('f') ? 'female' : 'male',
-    }),
-    [member?.age, member?.weight, member?.gender]
-  );
-
-  const w = useWorkoutSession(profile, USE_MOCK);
-  const { stats } = w;
 
   const connected =
     w.status === 'connected' || w.status === 'running' || w.status === 'reconnecting';
   const busy = w.status === 'connecting' || w.status === 'reconnecting';
-  const connectDisabled = busy || !bandId.trim();
+  const connectDisabled = busy || !bandId?.trim();
 
   const leave = () => {
     if (w.status === 'running') {
@@ -84,15 +75,19 @@ export default function HeartRateScreen() {
           text: 'End workout',
           style: 'destructive',
           onPress: async () => {
-            await w.stop();
+            await w.disconnect(); // stops the workout (saves it) and releases the band
             router.back();
           },
         },
       ]);
     } else {
+      // Not running: just close the screen. The band stays connected in the provider.
       router.back();
     }
   };
+
+  // Opening history mid-workout is safe: the session lives in the provider.
+  const openHistory = () => router.push('/heart-rate/history');
 
   return (
     <SafeAreaView style={tw`flex-1 bg-black`}>
@@ -221,7 +216,7 @@ export default function HeartRateScreen() {
               <TouchableOpacity
                 disabled={connectDisabled}
                 activeOpacity={0.9}
-                onPress={() => w.connect(bandId)}
+                onPress={() => w.connect(bandId ?? '')}
                 style={tw`mt-4 bg-lime-400 h-14 rounded-2xl justify-center items-center flex-row ${
                   connectDisabled ? 'opacity-50' : ''
                 }`}
@@ -275,7 +270,18 @@ export default function HeartRateScreen() {
 
         {/* ───────── Workout stats card (same style as Personal Information) ───────── */}
         <View style={tw`bg-neutral-950 border border-neutral-900 rounded-3xl p-5`}>
-          <Text style={tw`text-white text-xl font-bold mb-6`}>Workout Stats</Text>
+          {/* header with History button */}
+          <View style={tw`flex-row items-center justify-between mb-6`}>
+            <Text style={tw`text-white text-xl font-bold`}>Workout Stats</Text>
+            <TouchableOpacity
+              onPress={openHistory}
+              activeOpacity={0.8}
+              style={tw`flex-row items-center bg-neutral-900 border border-neutral-800 rounded-full px-4 py-2`}
+            >
+              <History color="#a3e635" size={16} />
+              <Text style={tw`text-white font-semibold ml-2`}>History</Text>
+            </TouchableOpacity>
+          </View>
 
           {/* active duration */}
           <View
