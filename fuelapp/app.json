@@ -2,6 +2,7 @@
   "expo": {
     "name": "fuelapp",
     "slug": "fuelapp",
+    "scheme": "fuelapp",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/main.jpg",
@@ -12,6 +13,13 @@
       "@react-native-community/datetimepicker",
       "expo-secure-store",
       "expo-sqlite",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Fuel needs photo access to let you choose pictures.",
+          "cameraPermission": "Fuel needs the camera to take pictures."
+        }
+      ],
       [
         "react-native-ble-plx",
         {
@@ -29,7 +37,8 @@
       "backgroundColor": "#000000"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nmasdase.fuelapp"
     },
     "android": {
       "backgroundColor": "#000000",
