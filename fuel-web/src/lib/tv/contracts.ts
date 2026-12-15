@@ -1,3 +1,4 @@
+import { sessionsSchema } from "./sessions";
 /**
  * Request contracts for the admin API (zod).
  *
@@ -147,6 +148,7 @@ export const broadcastInputSchema = z
     ...timerShape,
 
     exercises: z.array(exerciseInputSchema).max(MAX_EXERCISES),
+    sessions: sessionsSchema,
     tvs: z.array(broadcastTvInputSchema).max(50),
   })
   .superRefine((value, ctx) => {

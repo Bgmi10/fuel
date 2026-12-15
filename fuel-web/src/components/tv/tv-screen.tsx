@@ -36,7 +36,7 @@ export const PHASE_LABEL: Record<PhaseType, string> = {
   COOLDOWN: "COOL DOWN",
 };
 
-export function clock(ms: number) {
+export function clock(ms: number | any) {
   const total = Math.max(0, Math.ceil(ms / 1000));
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(
     total % 60

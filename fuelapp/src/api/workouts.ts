@@ -42,6 +42,7 @@ export type HistorySession = {
   activeSeconds: number;
   avgHr: number;
   maxHr: number;
+  maxHrUsed: number | null; // ADDED: needed for the zone bands on the graph
   calories: number;
   z1Sec: number;
   z2Sec: number;
@@ -66,8 +67,23 @@ export const uploadSamples = (sessionId: string, samples: { ts: number; bpm: num
 export const finishSession = (s: SessionSummary) =>
   api.post(`/api/workouts/sessions/${s.sessionId}/finish`, s);
 
-export const getSessions = (): Promise<HistorySession[]> =>
-  api.get('/api/workouts/sessions').then((r) => r.data);
+/** History list. dateKey = one day ("YYYY-MM-DD"), before = ISO startedAt cursor for the next page. */
+export const getSessions = (
+  params: { dateKey?: string | null; before?: string | null; take?: number } = {}
+): Promise<HistorySession[]> =>
+  api
+    .get('/api/workouts/sessions', {
+      params: {
+        ...(params.dateKey ? { dateKey: params.dateKey } : {}),
+        ...(params.before ? { before: params.before } : {}),
+        take: params.take ?? 30,
+      },
+    })
+    .then((r) => r.data);
+
+/** Days ("YYYY-MM-DD") that have at least one finished session. */
+export const getSessionDateKeys = (): Promise<string[]> =>
+  api.get('/api/workouts/sessions', { params: { dateKeys: 1 } }).then((r) => r.data);
 
 export const getSession = (id: string): Promise<SessionDetail> =>
   api.get(`/api/workouts/sessions/${id}`).then((r) => r.data);

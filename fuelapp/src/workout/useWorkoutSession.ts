@@ -22,8 +22,8 @@ export type Stats = {
 
 const EMPTY: Stats = { activeSec: 0, zoneSec: [0, 0, 0, 0, 0], avgHr: 0, maxHr: 0, calories: 0 };
 const GAP_SEC = 8;       // a gap bigger than this is a dropout: not counted as active time
-const STALE_MS = 5000;   // no sample for 5s -> show n/a
-const FLUSH_MS = 30000;  // upload buffered samples every 30s
+const STALE_MS = 5000;  
+const FLUSH_MS = 5000;  // upload buffered samples every 30s
 const MAX_RECONNECTS = 5;
 
 const uuid = () =>

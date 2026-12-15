@@ -22,6 +22,7 @@ import { prisma } from "../../../prisma";
 import type { BroadcastInput } from "./contracts";
 import { HttpError } from "./errors";
 import { prewarmMosaics } from "./mosaic-service";
+import { parseSessions, sessionWindow, type Session } from "./sessions";
 import {
   buildPhases,
   buildPlan,
@@ -105,7 +106,12 @@ export async function shouldLoop(broadcast: {
   id: string;
   dateKey: string;
   tvs: { tvDeviceId: string }[];
+  sessions?: unknown;
 }): Promise<boolean> {
+  if (parseSessions(broadcast.sessions).length > 0) {
+    return true; // loops until the session's stop time
+  }
+
   const tvIds = broadcast.tvs.map((tv) => tv.tvDeviceId);
 
   if (tvIds.length === 0) {
@@ -431,6 +437,14 @@ async function prepare(input: BroadcastInput) {
   return { exercises, tvRows };
 }
 
+function firstStart(sessions: Session[], dateKey: string): Date {
+  const slot = sessionWindow(sessions, dateKey, Date.now());
+  if (!slot) {
+    throw new HttpError(400, "All session stop times are already past.");
+  }
+  return new Date(slot.startMs);
+}
+
 function baseData(input: BroadcastInput) {
   return {
     dateKey: input.dateKey,
@@ -449,7 +463,10 @@ function baseData(input: BroadcastInput) {
     cycles: input.cycles,
     restBetweenCycleSeconds: input.restBetweenCycleSeconds,
     coolDownSeconds: input.coolDownSeconds,
-    nextSessionStartsAt: input.nextSessionStartsAt
+    sessions: input.sessions?.length ? input.sessions : Prisma.DbNull,
+    nextSessionStartsAt: input.sessions?.length
+      ? firstStart(input.sessions, input.dateKey)
+      : input.nextSessionStartsAt
       ? new Date(input.nextSessionStartsAt)
       : null,
   };
@@ -629,6 +646,12 @@ export async function startBroadcastReplacing(
 
   buildTvPlans(broadcast); // throws PlanError if unplayable
 
+  const sessions = parseSessions(broadcast.sessions);
+  const slot = sessionWindow(sessions, broadcast.dateKey, now);
+  if (sessions.length > 0 && (!slot || now < slot.startMs - 10 * 60_000)) {
+    throw new HttpError(409, "Start now works during a session or up to 10 minutes before it.");
+  }
+
   const tvIds = broadcast.tvs.map((tv) => tv.tvDeviceId);
 
   const running = await prisma.workoutBroadcast.findMany({
@@ -658,6 +681,7 @@ export async function startBroadcastReplacing(
       data: {
         status: "LIVE",
         startedAt: new Date(now),
+        ...(slot ? { nextSessionStartsAt: new Date(slot.startMs) } : {}),
         pausedAt: null,
         pausedTotalMs: 0,
         endedAt: null,
@@ -766,10 +790,11 @@ export async function startDueBroadcasts(
   const due = await prisma.workoutBroadcast.findMany({
     where: {
       status: "SCHEDULED",
-      nextSessionStartsAt: {
-        lte: new Date(now),
-        gt: new Date(now - LATE_START_GRACE_MS),
-      },
+      OR: [
+        { nextSessionStartsAt: { lte: new Date(now), gt: new Date(now - LATE_START_GRACE_MS) } },
+        // A session still in progress is joined even after a long server restart.
+        { sessions: { not: Prisma.DbNull }, nextSessionStartsAt: { lte: new Date(now) } },
+      ],
     },
     orderBy: { nextSessionStartsAt: "asc" },
     include: broadcastInclude,
@@ -942,4 +967,41 @@ export async function syncLoopFlags(): Promise<FullBroadcast[]> {
   }
 
   return changed;
+}
+/**
+ * Ends sessions whose stop time has passed: back to SCHEDULED for the next
+ * one, or COMPLETED after the last. Returns those that were on a TV.
+ */
+export async function rollSessions(now: number = Date.now()): Promise<FullBroadcast[]> {
+  const rows = await prisma.workoutBroadcast.findMany({
+    where: { status: { in: ["SCHEDULED", "LIVE", "PAUSED"] }, sessions: { not: Prisma.DbNull } },
+    select: { id: true, status: true, version: true, dateKey: true, sessions: true, nextSessionStartsAt: true },
+  });
+  const cleared: FullBroadcast[] = [];
+
+  for (const row of rows) {
+    if (!row.nextSessionStartsAt) continue;
+    const sessions = parseSessions(row.sessions);
+    const current = sessionWindow(sessions, row.dateKey, row.nextSessionStartsAt.getTime());
+    if (current && now < current.stopMs) continue;
+
+    const next = sessionWindow(sessions, row.dateKey, now);
+    const result = await prisma.workoutBroadcast.updateMany({
+      where: { id: row.id, status: row.status, version: row.version },
+      data: {
+        ...(next
+          ? { status: "SCHEDULED", nextSessionStartsAt: new Date(next.startMs), startedAt: null, endedAt: null }
+          : { status: "COMPLETED", endedAt: new Date(now) }),
+        pausedAt: null,
+        pausedTotalMs: 0,
+        version: { increment: 1 },
+      },
+    });
+
+    if (result.count > 0 && row.status !== "SCHEDULED") {
+      cleared.push(await loadBroadcast(row.id));
+    }
+  }
+
+  return cleared;
 }

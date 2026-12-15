@@ -302,7 +302,7 @@ model WorkoutBroadcast {
 
   // Origin only. SetNull so deleting a schedule never blocks or erases history.
   scheduleId String?
-
+sessions Json?
   title       String?
   subtitle    String?
   description String?

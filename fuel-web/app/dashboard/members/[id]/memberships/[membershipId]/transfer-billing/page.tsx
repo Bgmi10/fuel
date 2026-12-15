@@ -105,6 +105,7 @@ export default function TransferBillingPage() {
   const [quote, setQuote] = useState<TransferQuote | null>(null);
 
   // Target member
+  const [transferFee, setTransferFee] = useState("");
   const [targetQuery, setTargetQuery] = useState("");
   const [targetMembers, setTargetMembers] = useState<Member[]>([]);
   const [searchingMembers, setSearchingMembers] = useState(false);
@@ -179,7 +180,7 @@ export default function TransferBillingPage() {
         const transferQuote: TransferQuote = quoteData.quote || quoteData;
 
         setQuote(transferQuote);
-
+        setTransferFee(String(transferQuote.transferFee));
         // Prefill complete amount
         setAmountCollected(String(transferQuote.transferFee));
       } catch (err: any) {
@@ -261,20 +262,31 @@ export default function TransferBillingPage() {
       controller.abort();
     };
   }, [targetQuery, memberId, toMember]);
-
   const collectedAmount = Number(amountCollected) || 0;
-
-  const balanceAmount = useMemo(() => {
-    if (!quote) {
-      return 0;
-    }
-
-    return Math.max(Number(quote.transferFee) - collectedAmount, 0);
-  }, [quote, collectedAmount]);
-
-  const isFullyPaid =
-    !!quote && collectedAmount >= Number(quote.transferFee);
-
+  const feeAmount = Number(transferFee) || 0;
+  
+  const isFeeEdited = !!quote && feeAmount !== Number(quote.transferFee);
+  
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  
+  // Re-derive the GST breakdown from the (possibly edited) total
+  const billing = useMemo(() => {
+    if (!quote) return null;
+  
+    const cgstRate = Number(quote.cgstPercentage) || 0;
+    const sgstRate = Number(quote.sgstPercentage) || 0;
+  
+    const base = round2(feeAmount / (1 + (cgstRate + sgstRate) / 100));
+    const cgst = round2((base * cgstRate) / 100);
+    const sgst = round2(feeAmount - base - cgst);
+  
+    return { base, cgst, sgst, total: feeAmount };
+  }, [quote, feeAmount]);
+  
+  const balanceAmount = Math.max(feeAmount - collectedAmount, 0);
+  
+  const isFullyPaid = !!quote && feeAmount > 0 && collectedAmount >= feeAmount;
+  
   const canSubmit =
     !!quote &&
     !!toMember &&
@@ -283,8 +295,8 @@ export default function TransferBillingPage() {
     isFullyPaid &&
     !submitting &&
     !success;
-
-  const selectTargetMember = (selected: Member) => {
+    
+    const selectTargetMember = (selected: Member) => {
     setToMember(selected);
     setTargetQuery("");
     setTargetMembers([]);
@@ -298,19 +310,35 @@ export default function TransferBillingPage() {
     setTargetMembers([]);
     setError("");
   };
-
+  
   const selectPaymentMode = (mode: PaymentMode) => {
     setPaymentMode(mode);
-
-    // Razorpay always collects the exact quoted fee.
-    if (mode === "RAZORPAY" && quote) {
-      setAmountCollected(String(quote.transferFee));
+  
+    // Razorpay always collects the exact fee
+    if (mode === "RAZORPAY") {
+      setAmountCollected(String(feeAmount));
     }
   };
+  
+
+  const handleFeeChange = (value: string) => {
+    setTransferFee(value);
+    setAmountCollected(value); // full fee must be paid, so keep them aligned
+  };
+  
+  const resetFee = () => {
+    if (!quote) return;
+    handleFeeChange(String(quote.transferFee));
+  };
+  
+
+
 
   /**
    * RAZORPAY FLOW
    *
+   * 
+   * 
    * 1. Create order on the server (server recalculates the fee).
    * 2. Open Razorpay checkout.
    * 3. The webhook (payment.captured) verifies the payment and
@@ -344,6 +372,7 @@ export default function TransferBillingPage() {
           body: JSON.stringify({
             toMemberId: toMember.id,
             reason: reason.trim(),
+            transferFee: feeAmount, 
             notes: note.trim() || null,
           }),
         }
@@ -471,6 +500,7 @@ export default function TransferBillingPage() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
+            transferFee: feeAmount,
             toMemberId: toMember.id,
             reason: reason.trim(),
             paymentMode,
@@ -506,6 +536,16 @@ export default function TransferBillingPage() {
   const handlePayAndTransfer = async () => {
     if (!quote) {
       setError("Transfer fee could not be calculated.");
+      return;
+    }
+
+    if (feeAmount <= 0) {
+      setError("Transfer fee must be greater than zero.");
+      return;
+    }
+    
+    if (collectedAmount < feeAmount) {
+      setError("The complete transfer fee must be paid before transfer.");
       return;
     }
 
@@ -608,7 +648,7 @@ export default function TransferBillingPage() {
               <p className="mt-1 text-sm text-neutral-500">
                 Select the new member and collect the transfer fee to
                 complete the transfer.
-              </p>
+              </p>  
             </div>
           </div>
         </div>
@@ -827,27 +867,46 @@ export default function TransferBillingPage() {
               </div>
 
               {/* Transfer Fee */}
-              <div className="mb-5">
-                <label className="mb-2 block text-sm font-medium text-neutral-300">
-                  Transfer Fee
-                  <span className="ml-1 text-red-400">*</span>
-                </label>
+              {/* Transfer Fee */}
+<div className="mb-5">
+  <label className="mb-2 block text-sm font-medium text-neutral-300">
+    Transfer Fee
+    <span className="ml-1 text-red-400">*</span>
+  </label>
 
-                <div className="flex h-11 items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900 px-4">
-                  <span className="text-sm text-neutral-500">
-                    Transfer fee
-                  </span>
+  <div className="relative">
+    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-500">
+      ₹
+    </span>
 
-                  <span className="font-semibold text-white">
-                    {formatCurrency(quote.transferFee)}
-                  </span>
-                </div>
+    <input
+      type="number"
+      min="0"
+      step="0.01"
+      disabled={submitting}
+      value={transferFee}
+      onChange={(e) => handleFeeChange(e.target.value)}
+      className="h-11 w-full rounded-xl border border-neutral-800 bg-neutral-900 pl-9 pr-24 text-sm font-semibold text-white outline-none transition focus:border-lime-400 disabled:opacity-60"
+    />
 
-                <p className="mt-2 text-xs text-neutral-500">
-                  This amount is calculated from the membership transfer
-                  slab and cannot be edited.
-                </p>
-              </div>
+    {isFeeEdited && (
+      <button
+        type="button"
+        disabled={submitting}
+        onClick={resetFee}
+        className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-lime-400 hover:text-lime-300 disabled:opacity-50"
+      >
+        Reset
+      </button>
+    )}
+  </div>
+
+  <p className="mt-2 text-xs text-neutral-500">
+    {isFeeEdited
+      ? `Default fee for this slab is ${formatCurrency(quote.transferFee)}. You are overriding it.`
+      : `Loaded from the configured ${quote.slab.label} slab. You can edit it if needed.`}
+  </p>
+</div>
 
               {/* Payment Method */}
               <div className="mb-5">
@@ -1003,8 +1062,8 @@ export default function TransferBillingPage() {
                   </div>
 
                   <p className="text-sm font-medium">
-                    {formatCurrency(quote.baseTransferFee)}
-                  </p>
+  {formatCurrency(billing?.base)}
+</p>
                 </div>
 
                 {/* CGST */}
@@ -1013,7 +1072,7 @@ export default function TransferBillingPage() {
                     CGST ({quote.cgstPercentage}%)
                   </span>
 
-                  <span>{formatCurrency(quote.cgstAmount)}</span>
+                  <span>{formatCurrency(billing?.cgst)}</span>
                 </div>
 
                 {/* SGST */}
@@ -1022,7 +1081,8 @@ export default function TransferBillingPage() {
                     SGST ({quote.sgstPercentage}%)
                   </span>
 
-                  <span>{formatCurrency(quote.sgstAmount)}</span>
+                  <span>{formatCurrency(billing?.sgst)}</span>
+
                 </div>
 
                 {/* Total */}
@@ -1031,10 +1091,9 @@ export default function TransferBillingPage() {
                     <span className="font-medium text-neutral-300">
                       Total
                     </span>
-
                     <span className="text-xl font-semibold text-white">
-                      {formatCurrency(quote.transferFee)}
-                    </span>
+  {formatCurrency(billing?.total)}
+</span>
                   </div>
                 </div>
 

@@ -25,6 +25,12 @@ export class TransferError extends Error {
 export const allowedTransferRoles = new Set(["ADMIN", "MANAGER", "STAFF"]);
 
 /**
+ * Roles allowed to change the transfer fee away from the configured
+ * slab value. Used by both transfer routes.
+ */
+export const feeOverrideRoles = new Set(["ADMIN", "MANAGER"]);
+
+/**
  * The quote and the modal work in RUPEES. The database stores
  * money in PAISE, so convert once, right before saving.
  */
@@ -34,6 +40,38 @@ export const toPaise = (rupees: number | null | undefined) =>
 export type MembershipTransferQuote = Awaited<
   ReturnType<typeof calculateMembershipTransferQuote>
 >;
+
+/**
+ * Returns a copy of the quote where the GST-inclusive total is the
+ * staff-entered fee. Base, CGST and SGST are re-derived from the
+ * configured tax rates so base + cgst + sgst === total exactly.
+ *
+ * Input is PAISE, output amounts are RUPEES (quote convention).
+ * Slab details (remainingDays, slab, percentages) are kept as-is.
+ */
+export function applyFeeOverrideToQuote(
+  quote: MembershipTransferQuote,
+  overridePaise: number
+): MembershipTransferQuote {
+  const cgstRate = Number(quote.cgstPercentage) || 0;
+  const sgstRate = Number(quote.sgstPercentage) || 0;
+
+  const totalPaise = overridePaise;
+
+  const basePaise = Math.round(totalPaise / (1 + (cgstRate + sgstRate) / 100));
+
+  const cgstPaise = Math.round((basePaise * cgstRate) / 100);
+
+  const sgstPaise = totalPaise - basePaise - cgstPaise;
+
+  return {
+    ...quote,
+    baseTransferFee: basePaise / 100,
+    cgstAmount: cgstPaise / 100,
+    sgstAmount: sgstPaise / 100,
+    transferFee: totalPaise / 100,
+  };
+}
 
 export type ExecuteMembershipTransferArgs = {
   subscriptionId: string;
@@ -55,8 +93,25 @@ export type ExecuteMembershipTransferArgs = {
    * order was created, so the MembershipTransfer record matches
    * the amount the customer actually paid (the slab can change
    * with the number of remaining days between order and payment).
+   *
+   * If the fee was overridden, that snapshot already contains the
+   * overridden amounts (transfer-order stores them in metadata.quote),
+   * so the webhook does NOT need to pass feeOverridePaise.
    */
   quote?: MembershipTransferQuote;
+
+  /**
+   * Manual flow: GST-inclusive fee entered by staff, in PAISE.
+   * null / undefined -> use the slab quote.
+   * The caller is responsible for the permission check.
+   */
+  feeOverridePaise?: number | null;
+
+  /**
+   * PAISE. The configured slab fee at the time of the override,
+   * recorded in the notes for the audit trail.
+   */
+  originalFeePaise?: number | null;
 
   /** Razorpay flow: the TRANSFER_FEE invoice that holds this payment. */
   transferInvoiceId?: string | null;
@@ -138,7 +193,9 @@ export async function executeMembershipTransfer(
    * Calculate the fee using the subscription
    * and central settings inside this transaction.
    *
-   * Never trust a fee provided by the frontend.
+   * The slab fee is always calculated here. The only fee that can
+   * come from the frontend is feeOverridePaise, and the route has
+   * already checked the caller's permission for it.
    * (quote amounts are in RUPEES)
    */
   let quote: MembershipTransferQuote;
@@ -156,6 +213,48 @@ export async function executeMembershipTransfer(
       );
     }
   }
+
+  // Staff-entered fee (manual flow). Replaces the slab amounts but keeps
+  // the slab details so the record still shows which slab applied.
+  const feeOverridePaise = args.feeOverridePaise ?? null;
+
+  const slabFeePaise = toPaise(quote.transferFee);
+
+  const isFeeOverridden =
+    feeOverridePaise !== null && feeOverridePaise !== slabFeePaise;
+
+  if (feeOverridePaise !== null) {
+    if (!Number.isFinite(feeOverridePaise) || feeOverridePaise <= 0) {
+      throw new TransferError("Transfer fee must be greater than zero.");
+    }
+
+    if (isFeeOverridden) {
+      quote = applyFeeOverrideToQuote(quote, feeOverridePaise);
+    }
+  }
+
+  // Manual flow: the amount collected must cover the fee that is
+  // actually being charged. (Razorpay flow passes args.quote and is
+  // verified by the webhook against the captured amount instead.)
+  if (
+    !args.quote &&
+    amountCollectedPaise !== null &&
+    amountCollectedPaise < toPaise(quote.transferFee)
+  ) {
+    throw new TransferError(
+      "The complete transfer fee must be paid before transfer."
+    );
+  }
+
+  // Audit note, appended to the user's own note.
+  const auditNote = isFeeOverridden
+    ? `Transfer fee overridden: slab fee ₹${(
+        (args.originalFeePaise ?? slabFeePaise) / 100
+      ).toFixed(2)} -> charged ₹${(toPaise(quote.transferFee) / 100).toFixed(2)}.`
+    : null;
+
+  const transferNotes =
+    [args.notes?.trim(), auditNote].filter(Boolean).join("\n") || null;
 
   const fromMemberId = subscription.memberId;
 
@@ -250,7 +349,7 @@ export async function executeMembershipTransfer(
       fromMemberId,
 
       amountCollected: amountCollectedPaise,
-      notes: args.notes?.trim() || null,
+      notes: transferNotes,
       paymentMode: args.paymentMode || null,
 
       toMemberId: receivingMember.id,
@@ -327,6 +426,8 @@ export async function executeMembershipTransfer(
       sgstAmount: quote.sgstAmount,
 
       transferFee: quote.transferFee,
+
+      overridden: isFeeOverridden,
     },
   };
 }

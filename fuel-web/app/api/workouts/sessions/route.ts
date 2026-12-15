@@ -1,8 +1,6 @@
-// app/api/workouts/sessions/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { getMemberSession } from '@/app/utils/memberAuth';
 import { prisma } from '@/prisma';
-
 // "YYYY-MM-DD" in Asia/Kolkata (same convention as MemberAttendance.dateKey).
 // If you already have a shared dateKey helper, use that instead.
 const dateKeyIST = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
@@ -66,15 +64,40 @@ export async function POST(request: NextRequest) {
 }
 
 // GET: history list (summaries only, newest first)
+//   /api/workouts/sessions                       -> newest 30
+//   /api/workouts/sessions?before=<ISO>&take=30  -> next page (cursor = startedAt of last item)
+//   /api/workouts/sessions?dateKey=2026-12-15    -> one day
+//   /api/workouts/sessions?dateKeys=1            -> ["2026-12-15", ...] days that have sessions
 export async function GET(request: NextRequest) {
   try {
     const user = await getMemberSession(request);
     if (!user) return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
 
+    const { searchParams } = new URL(request.url);
+    const base = { memberId: user.id, endedAt: { not: null } } as const;
+
+    if (searchParams.get('dateKeys')) {
+      const rows = await prisma.heartRateSession.groupBy({
+        by: ['dateKey'],
+        where: base,
+        orderBy: { dateKey: 'desc' },
+        take: 365,
+      });
+      return NextResponse.json(rows.map((r) => r.dateKey));
+    }
+
+    const dateKey = searchParams.get('dateKey');
+    const before = searchParams.get('before');
+    const take = Math.min(Math.max(Number(searchParams.get('take')) || 30, 1), 100);
+
     const sessions = await prisma.heartRateSession.findMany({
-      where: { memberId: user.id, endedAt: { not: null } },
+      where: {
+        ...base,
+        ...(dateKey ? { dateKey } : {}),
+        ...(before ? { startedAt: { lt: new Date(before) } } : {}),
+      },
       orderBy: { startedAt: 'desc' },
-      take: 50,
+      take,
     });
 
     return NextResponse.json(sessions);

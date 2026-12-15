@@ -6,6 +6,7 @@ import { setSocketServer } from "./src/lib/socket-runtime";
 import { prisma } from "./prisma";
 import {
   completeFinishedBroadcasts,
+  rollSessions,
   startDueBroadcasts,
   syncLoopFlags,
 } from "./src/lib/tv/broadcast-service";
@@ -360,7 +361,11 @@ async function startServer() {
         // 1. Auto-start schedules whose time has arrived. Anything that was
         //    running on the same TVs (typically the looping broadcast) is
         //    completed first, so TVs get "clear" and then the new plan.
-        const { started, replaced } = await startDueBroadcasts();
+        for (const ended of await rollSessions()) {
+          publishBroadcastClear(io, ended, "STOPPED");
+        }
+
+const { started, replaced } = await startDueBroadcasts();
 
         for (const old of replaced) {
           publishBroadcastClear(io, old, "STOPPED");

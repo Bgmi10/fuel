@@ -31,6 +31,8 @@ import { api, errorMessage } from "@/src/components/tv/api";
 import { LiveGridModal } from "@/src/components/tv/live-grid-modal";
 import { TvScreen, clock } from "@/src/components/tv/tv-screen";
 import { toDateKey } from "@/src/lib/tv/date-key";
+import { SessionTimings, loadSavedSessions, saveSessions } from "@/src/components/tv/session-timings";
+import { sessionsProblem, type Session } from "@/src/lib/tv/sessions";
 import { PlanError, buildPlan, type PlanExercise } from "@/src/lib/tv/plan";
 
 // ------------------------------------------------------------------
@@ -146,7 +148,8 @@ interface Broadcast extends Timers {
   description: string | null;
   intensity: Intensity | null;
   nextSessionStartsAt: string | null;
-  exercises: BroadcastExercise[];
+    sessions: Session[] | null;
+exercises: BroadcastExercise[];
   tvs: BroadcastTv[];
 }
 
@@ -172,6 +175,7 @@ interface Draft {
   timers: TimerForm;
   /** Auto-start time (IST, datetime-local value). Empty = manual start only. */
   nextSession: string;
+  sessions: Session[];
   exercises: DraftExercise[];
   /** tvDeviceId -> keys of the exercises that TV plays, in grid order */
   tvSelections: Record<string, string[]>;
@@ -340,6 +344,7 @@ function blankDraft(dateKey: string): Draft {
     intensity: "",
     timers: emptyTimers(),
     nextSession: "",
+    sessions: [],
     exercises: [],
     tvSelections: {},
   };
@@ -384,6 +389,7 @@ function draftFromBroadcast(broadcast: Broadcast): Draft {
     intensity: broadcast.intensity ?? "",
     timers: timersToForm(broadcast),
     nextSession: toLocalInput(broadcast.nextSessionStartsAt),
+    sessions: broadcast.sessions ?? [],
     exercises,
     tvSelections,
   };
@@ -622,7 +628,7 @@ export default function WorkoutBroadcastsPage() {
     broadcast: Broadcast,
     action: "start" | "pause" | "resume" | "stop"
   ) {
-    if (action === "stop" && !window.confirm("Stop this broadcast on all TVs?")) {
+    if (action === "stop" && !window.confirm(broadcast.sessions?.length ? "Stop all remaining sessions for this day?" : "Stop this broadcast on all TVs?")) {
       return;
     }
 
@@ -671,7 +677,7 @@ export default function WorkoutBroadcastsPage() {
     setError("");
     setSuccess("");
     resetPicker();
-    setDraft(blankDraft(dateKey));
+    setDraft({ ...blankDraft(dateKey), sessions: loadSavedSessions(branchId) });
   }
 
   function openEdit(broadcast: Broadcast) {
@@ -946,7 +952,13 @@ export default function WorkoutBroadcastsPage() {
       }
     }
 
-    const selectedTvIds = Object.keys(draft.tvSelections);
+    const timingProblem = sessionsProblem(draft.sessions);
+    if (timingProblem) {
+      setError(timingProblem);
+      return;
+    }
+
+const selectedTvIds = Object.keys(draft.tvSelections);
 
     if (draft.mode === "SCHEDULE") {
       for (const tvId of selectedTvIds) {
@@ -978,7 +990,8 @@ export default function WorkoutBroadcastsPage() {
       description: draft.description.trim() || null,
       intensity: draft.intensity || null,
       ...parsed.values,
-      nextSessionStartsAt: fromLocalInput(draft.nextSession),
+      sessions: draft.sessions.length ? draft.sessions : null,
+      nextSessionStartsAt: draft.sessions.length ? null : fromLocalInput(draft.nextSession),
       exercises:
         draft.mode === "SCHEDULE"
           ? draft.exercises.map((exercise) =>
@@ -1007,7 +1020,8 @@ export default function WorkoutBroadcastsPage() {
         { method: draft.id ? "PUT" : "POST", body: JSON.stringify(body) }
       );
 
-      setSelectedDate(draft.dateKey);
+            saveSessions(branchId, draft.sessions);
+setSelectedDate(draft.dateKey);
       setDraft(null);
       await loadMonth(true);
       notify(draft.id ? "Broadcast updated." : "Broadcast created.");
@@ -1062,6 +1076,27 @@ export default function WorkoutBroadcastsPage() {
   }, [draft, schedules, schedulesByDate, showAllSchedules]);
 
   // ---------------- UI ----------------
+
+  const overall = useMemo(() => {
+    if (!draft) {
+      return null;
+    }
+  
+    // Same TV the Preview button uses, so both always agree.
+    const firstTvId = Object.keys(draft.tvSelections)[0];
+    const tvName = tvs.find((tv) => tv.id === firstTvId)?.name;
+    const data = previewFromDraft(draft, firstTvId, tvName);
+  
+    if (typeof data === "string") {
+      return { problem: data };
+    }
+  
+    const built = buildPreviewPlan(data);
+  
+    return built.plan
+      ? { totalMs: built.plan.totalMs }
+      : { problem: built.problem };
+  }, [draft, tvs]);
 
   return (
     <div className="min-h-screen bg-zinc-950 px-4 py-6 text-white sm:px-6 lg:px-8">
@@ -1542,7 +1577,45 @@ export default function WorkoutBroadcastsPage() {
                     </div>
                   </Section>
 
-                  <Section title="Timer Settings">
+                                    <Section title="Session timings">
+                    <SessionTimings value={draft.sessions} onChange={(sessions) => patch({ sessions })} />
+                  </Section>
+
+<Section title="Timer Settings">
+                  <div className="sm:col-span-2 lg:col-span-3">
+  <Field label="Overall timer (calculated)">
+    <div className="relative">
+      <input
+        readOnly
+        tabIndex={-1}
+        value={overall && "totalMs" in overall ? clock(overall.totalMs) : "—"}
+        className={`${inputClass} cursor-default bg-zinc-900 font-semibold tabular-nums text-lime-400 focus:border-zinc-800`}
+      />
+      {overall && "totalMs" in overall && (
+        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-zinc-600">
+          ≈ {Math.round((overall.totalMs ?? 0) / 60_000)} min
+        </span>
+      )}
+    </div>
+
+    {overall && "problem" in overall ? (
+      <p className="mt-1.5 text-[11px] text-amber-400">{overall.problem}</p>
+    ) : (
+      <p className="mt-1.5 text-[11px] text-zinc-600">
+        Total length of one full session. Adjust the timers above to change it.
+        {overall &&
+          "totalMs" in overall &&
+          draft.nextSession &&
+          fromLocalInput(draft.nextSession) &&
+          ` Ends around ${formatStart(
+            new Date(
+              Date.parse(fromLocalInput(draft.nextSession)!) + overall.totalMs
+            ).toISOString()
+          )} IST.`}
+      </p>
+    )}
+  </Field>
+</div>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {TIMER_FIELDS.map((field) => (
                         <Field key={field.key} label={field.label}>
@@ -1565,17 +1638,19 @@ export default function WorkoutBroadcastsPage() {
                         </Field>
                       ))}
 
+
                       <div className="sm:col-span-2 lg:col-span-3">
                         <Field label="Auto-start at (IST)">
                           <input
                             type="datetime-local"
                             style={{ colorScheme: "dark" }}
-                            value={draft.nextSession}
+                            value={draft.nextSession} disabled={draft.sessions.length > 0}
                             onChange={(event) => patch({ nextSession: event.target.value })}
                             className={inputClass}
                           />
                           <p className="mt-1.5 text-[11px] text-zinc-600">
-                            The broadcast starts on its own at this exact time. Leave it empty
+                                                        {draft.sessions.length > 0 && <strong>Ignored while session timings are set. </strong>}
+The broadcast starts on its own at this exact time. Leave it empty
                             to start it manually with "Start now". After the cool down it
                             loops from the beginning unless another timed broadcast is
                             scheduled later that day.
@@ -1958,7 +2033,13 @@ function BroadcastCard({
         </span>
       </div>
 
-      <div className="mb-3 space-y-1.5">
+            {broadcast.sessions?.length ? (
+        <p className="mb-3 text-[11px] text-zinc-500">
+          Sessions: {broadcast.sessions.map((s) => s.start + " to " + s.stop).join(", ")}
+        </p>
+      ) : null}
+
+<div className="mb-3 space-y-1.5">
         {broadcast.tvs.length === 0 ? (
           <p className="text-[11px] text-amber-400">No TV selected yet.</p>
         ) : (
@@ -2068,41 +2149,43 @@ function BroadcastCard({
 // engine on the same TvScreen the TV mirrors. Not live; see Live Preview.
 // ------------------------------------------------------------------
 
+function buildPreviewPlan(data: PreviewData) {
+  try {
+    return {
+      plan: buildPlan(
+        {
+          broadcastId: "preview",
+          version: 1,
+          status: "LIVE",
+          mode: data.mode,
+          title: data.title,
+          subtitle: data.subtitle,
+          nextSessionStartsAt: null,
+          intensity: data.intensity,
+          loop: false,
+          timers: data.timers,
+          exercises: data.exercises,
+          run: { ...SIM_RUN },
+        },
+        0
+      ),
+      problem: "",
+    };
+  } catch (previewError) {
+    return {
+      plan: null,
+      problem:
+        previewError instanceof PlanError
+          ? previewError.message
+          : "Unable to calculate the overall timer.",
+    };
+  }
+}
+
 const SIM_RUN = { startedAt: 0, pausedAt: null, pausedTotalMs: 0 } as const;
 
 function SimulationModal({ data, onClose }: { data: PreviewData; onClose: () => void }) {
-  const built = useMemo(() => {
-    try {
-      return {
-        plan: buildPlan(
-          {
-            broadcastId: "preview",
-            version: 1,
-            status: "LIVE",
-            mode: data.mode,
-            title: data.title,
-            subtitle: data.subtitle,
-            nextSessionStartsAt: null,
-            intensity: data.intensity,
-            loop: false,
-            timers: data.timers,
-            exercises: data.exercises,
-            run: { ...SIM_RUN },
-          },
-          0
-        ),
-        problem: "",
-      };
-    } catch (previewError) {
-      return {
-        plan: null,
-        problem:
-          previewError instanceof PlanError
-            ? previewError.message
-            : "Unable to build the preview.",
-      };
-    }
-  }, [data]);
+  const built = useMemo(() => buildPreviewPlan(data), [data]);
 
   const plan = built.plan;
   const [elapsed, setElapsed] = useState(0);

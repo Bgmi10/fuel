@@ -1,8 +1,8 @@
 // app/api/subscriptions/[id]/transfer-order/route.ts
 //
-// POST -> validate (same rules as the manual transfer), recalculate the
-//         fee on the server, create the Razorpay order + TRANSFER_FEE
-//         invoice + pending Payment row.
+// POST -> validate (same rules as the manual transfer), work out the fee
+//         (slab quote, or the staff-entered override), create the
+//         Razorpay order + TRANSFER_FEE invoice + pending Payment row.
 // GET  -> status polling for the transfer billing page.
 //
 // The actual transfer happens in the Razorpay webhook, using
@@ -27,6 +27,10 @@ const rp = new Razorpay({
 // Razorpay minimum order amount is 1 INR = 100 paise.
 const RAZORPAY_MIN_PAISE = 100;
 
+// Roles allowed to change the fee away from the configured slab value.
+// Adjust these to match the role names used in your app.
+const feeOverrideRoles = new Set(["ADMIN", "MANAGER", "OWNER"]);
+
 type RouteContext = {
   params: Promise<{
     id: string;
@@ -37,7 +41,27 @@ type RequestBody = {
   toMemberId?: string;
   reason?: string;
   notes?: string | null;
+  /** RUPEES, GST-inclusive total. Optional: falls back to the slab quote. */
+  transferFee?: number | string | null;
 };
+
+/**
+ * Returns the override in paise, or null when none was sent.
+ * Throws on anything that is not a positive, finite amount.
+ */
+function parseFeeOverridePaise(value: unknown): number | null {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+
+  const rupees = Number(value);
+
+  if (!Number.isFinite(rupees) || rupees <= 0) {
+    throw new TransferError("Transfer fee must be greater than zero.");
+  }
+
+  return toPaise(rupees);
+}
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
@@ -76,6 +100,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (!reason) {
       throw new TransferError("Please enter the reason for the transfer.");
     }
+
+    const requestedFeePaise = parseFeeOverridePaise(body.transferFee);
 
     // ---------------------------------------------------------
     // SAME VALIDATION AS THE MANUAL TRANSFER
@@ -146,6 +172,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     // ---------------------------------------------------------
     // FEE (server side, RUPEES -> PAISE)
+    // The slab quote is always calculated so we have the
+    // configured value to compare an override against.
     // ---------------------------------------------------------
 
     let quote;
@@ -162,13 +190,45 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const totalPaise = toPaise(quote.transferFee);
+    const quotedTotalPaise = toPaise(quote.transferFee);
 
-    const basePaise = toPaise(quote.baseTransferFee);
+    const isFeeOverridden =
+      requestedFeePaise !== null && requestedFeePaise !== quotedTotalPaise;
 
-    const cgstPaise = toPaise(quote.cgstAmount);
+    if (isFeeOverridden && user.role && !feeOverrideRoles.has(user.role)) {
+      throw new TransferError(
+        "You do not have permission to change the transfer fee.",
+        403
+      );
+    }
 
-    const sgstPaise = toPaise(quote.sgstAmount);
+    let totalPaise: number;
+    let basePaise: number;
+    let cgstPaise: number;
+    let sgstPaise: number;
+
+    if (isFeeOverridden) {
+      // The entered amount is the GST-inclusive total. Split it using
+      // the configured tax rates so base + cgst + sgst === total exactly.
+      const cgstRate = Number(quote.cgstPercentage) || 0;
+      const sgstRate = Number(quote.sgstPercentage) || 0;
+
+      totalPaise = requestedFeePaise as number;
+
+      basePaise = Math.round(totalPaise / (1 + (cgstRate + sgstRate) / 100));
+
+      cgstPaise = Math.round((basePaise * cgstRate) / 100);
+
+      sgstPaise = totalPaise - basePaise - cgstPaise;
+    } else {
+      totalPaise = quotedTotalPaise;
+
+      basePaise = toPaise(quote.baseTransferFee);
+
+      cgstPaise = toPaise(quote.cgstAmount);
+
+      sgstPaise = toPaise(quote.sgstAmount);
+    }
 
     // Keep base + tax === total exactly (rounding safe)
     const taxPaise = totalPaise - basePaise;
@@ -192,6 +252,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
         purchaseType: "TRANSFER",
         subscriptionId,
         toMemberId,
+        feeOverridden: String(isFeeOverridden),
+        originalFeePaise: String(quotedTotalPaise),
       },
     });
 
@@ -199,7 +261,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // SNAPSHOT: everything the webhook needs to perform the
     // transfer. The fee is the amount the customer actually
     // pays (the slab can change with remaining days later).
+    //
+    // `quote` holds the EFFECTIVE amounts (rupees), so a webhook that
+    // reads metadata.quote keeps working. The configured slab quote is
+    // kept separately in `originalQuote` for the audit trail.
     // ---------------------------------------------------------
+
+    const effectiveQuote = {
+      ...quote,
+      transferFee: totalPaise / 100,
+      baseTransferFee: basePaise / 100,
+      cgstAmount: cgstPaise / 100,
+      sgstAmount: sgstPaise / 100,
+    };
 
     const metadata = {
       purchaseType: "TRANSFER",
@@ -208,7 +282,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
       reason,
       transferNotes: body.notes?.trim() || null,
       transferredById: user.id,
-      quote,
+      quote: effectiveQuote,
+
+      feeOverridden: isFeeOverridden,
+      originalQuote: quote,
+      originalTransferFeePaise: quotedTotalPaise,
+      transferFeePaise: totalPaise,
+      feeOverriddenById: isFeeOverridden ? user.id : null,
     };
 
     const invoice = await prisma.invoice.create({
@@ -269,7 +349,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
         status: "PENDING",
 
-        notes: "Membership transfer fee",
+        notes: isFeeOverridden
+          ? `Membership transfer fee (overridden from ${quotedTotalPaise / 100} to ${totalPaise / 100})`
+          : "Membership transfer fee",
       },
     });
 
