@@ -3,6 +3,9 @@
 // local buffering, batched upload, and auto-reconnect.
 // Durations come from sample TIMESTAMPS (not setInterval), so they stay correct even if
 // JS is throttled while the screen is locked.
+//
+// IMPORTANT: this hook must be used ONLY inside WorkoutSessionProvider (mounted once,
+// above all screens). If a screen calls it directly, leaving the screen kills the session.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BandClient, createBandClient } from '../ble/bandClient';
@@ -21,9 +24,9 @@ export type Stats = {
 };
 
 const EMPTY: Stats = { activeSec: 0, zoneSec: [0, 0, 0, 0, 0], avgHr: 0, maxHr: 0, calories: 0 };
-const GAP_SEC = 8;       // a gap bigger than this is a dropout: not counted as active time
-const STALE_MS = 5000;  
-const FLUSH_MS = 5000;  // upload buffered samples every 30s
+const GAP_SEC = 8;      // a gap bigger than this is a dropout: not counted as active time
+const STALE_MS = 5000;  // show n/a when no sample arrives foßr this long
+const FLUSH_MS = 5000;  // upload buffered samples every 5s
 const MAX_RECONNECTS = 5;
 
 const uuid = () =>
@@ -32,8 +35,14 @@ const uuid = () =>
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
 
+const bandCodeOf = (raw: string) => raw.trim().toUpperCase().replace(/^CL837-?/, '');
+
 export function useWorkoutSession(profile: Profile, useMock = false) {
-  const client = useRef<BandClient>(createBandClient(useMock)).current;
+  // Create the client exactly once (lazy init, so the factory isn't called on every render).
+  const clientRef = useRef<BandClient | null>(null);
+  if (!clientRef.current) clientRef.current = createBandClient(useMock);
+  const client = clientRef.current;
+
   const maxHr = useMemo(() => maxHrFor(profile), [profile]);
 
   const [status, setStatus] = useState<Status>('idle');
@@ -42,10 +51,16 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
   const [zone, setZone] = useState<Zone | null>(null);
   const [battery, setBattery] = useState<number | null>(null);
   const [stats, setStats] = useState<Stats>(EMPTY);
+  const [bandId, setBandId] = useState('');
 
   // refs hold live values so callbacks never see stale state
   const statusRef = useRef<Status>('idle');
   const bandIdRef = useRef('');
+  const profileRef = useRef(profile);
+  const maxHrRef = useRef(maxHr);
+  profileRef.current = profile;
+  maxHrRef.current = maxHr;
+
   const sessionRef = useRef<{ id: string; startedAt: number } | null>(null);
   const lastTsRef = useRef<number | null>(null);
   const lastSampleAtRef = useRef(0);
@@ -64,6 +79,13 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
     setStatus(s);
   };
 
+  const clearFlushTimer = () => {
+    if (flushTimer.current) {
+      clearInterval(flushTimer.current);
+      flushTimer.current = null;
+    }
+  };
+
   const snapshot = (): Stats => ({
     activeSec: acc.current.activeSec,
     zoneSec: [...acc.current.zoneSec] as Stats['zoneSec'],
@@ -73,10 +95,12 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
   });
 
   // ---- incoming heart-rate samples ----
+  // Depends ONLY on [client]. Profile / maxHr are read through refs, so a profile refresh
+  // can never trigger the cleanup below and drop the band mid-workout.
   useEffect(() => {
     const offBpm = client.onBpm((value, ts) => {
       lastSampleAtRef.current = Date.now();
-      const z = zoneOf(value, maxHr);
+      const z = zoneOf(value, maxHrRef.current);
       setBpm(value);
       setZone(z);
 
@@ -90,7 +114,7 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
       if (dt > 0 && dt <= GAP_SEC) {
         a.activeSec += dt;
         a.zoneSec[z - 1] += dt;
-        a.kcal += (kcalPerMin(value, profile) * dt) / 60;
+        a.kcal += (kcalPerMin(value, profileRef.current) * dt) / 60;
       }
       a.sum += value;
       a.n += 1;
@@ -102,14 +126,25 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
 
     const offBatt = client.onBattery(setBattery);
 
+    const currentStatus = () => statusRef.current as Status; // widened, avoids TS narrowing
+
     const offDc = client.onDisconnect(async () => {
       if (statusRef.current !== 'running' && statusRef.current !== 'connected') return;
       const wasRunning = statusRef.current === 'running';
       setStatusBoth('reconnecting');
       setBpm(null);
+      setZone(null);
+
       for (let i = 0; i < MAX_RECONNECTS; i++) {
+        // user disconnected / logged out while we were retrying: stop
+        if (currentStatus() !== 'reconnecting') return;
         try {
           await client.connect(bandIdRef.current);
+          if (currentStatus() !== 'reconnecting') {
+            // user disconnected while connect() was in flight: release the band again
+            await client.disconnect().catch(() => {});
+            return;
+          }
           lastTsRef.current = null; // do not count the offline gap as active time
           setStatusBoth(wasRunning ? 'running' : 'connected');
           return;
@@ -117,8 +152,11 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
           await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
         }
       }
-      setError('Lost connection to the band.');
-      setStatusBoth('error');
+
+      if (currentStatus() === 'reconnecting') {
+        setError('Lost connection to the band.');
+        setStatusBoth('error');
+      }
     });
 
     // show n/a when the band stops sending (e.g. taken off the wrist)
@@ -134,19 +172,20 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
       offBatt();
       offDc();
       clearInterval(staleTimer);
-      if (flushTimer.current) clearInterval(flushTimer.current);
+      clearFlushTimer();
       client.disconnect().catch(() => {});
     };
-  }, [client, maxHr, profile]);
+  }, [client]);
 
   // ---- actions ----
   const connect = useCallback(
-    async (bandId: string) => {
+    async (id: string) => {
       setError(null);
       setStatusBoth('connecting');
-      bandIdRef.current = bandId;
+      bandIdRef.current = id;
+      setBandId(id);
       try {
-        await client.connect(bandId);
+        await client.connect(id);
         setStatusBoth('connected');
       } catch (e: any) {
         setError(e?.message ?? 'Could not connect to the band.');
@@ -164,9 +203,9 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
     try {
       await startSession({
         sessionId: id,
-        bandCode: bandIdRef.current.trim().toUpperCase().replace(/^CL837-?/, ''),
+        bandCode: bandCodeOf(bandIdRef.current),
         startedAt,
-        maxHrUsed: maxHr,
+        maxHrUsed: maxHrRef.current,
       });
     } catch (e: any) {
       if (e?.response?.status === 409) {
@@ -180,27 +219,32 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
       // network error: keep going offline; samples stay buffered in SQLite
     }
 
+    // the band may have dropped while we awaited the server
+    if (statusRef.current !== 'connected') return;
+
     sessionRef.current = { id, startedAt };
     acc.current = { activeSec: 0, zoneSec: [0, 0, 0, 0, 0], sum: 0, n: 0, max: 0, kcal: 0 };
     lastTsRef.current = null;
     setStats(EMPTY);
     setError(null);
     setStatusBoth('running');
+
+    clearFlushTimer(); // never leave two timers running
     flushTimer.current = setInterval(() => {
-      flushSamples(id);
+      flushSamples(id).catch(() => {});
     }, FLUSH_MS);
-  }, [maxHr]);
+  }, []);
 
   const stop = useCallback(async (): Promise<SessionSummary | null> => {
     const s = sessionRef.current;
     if (!s || statusRef.current !== 'running') return null;
-    if (flushTimer.current) clearInterval(flushTimer.current);
+    clearFlushTimer();
     setStatusBoth('connected');
 
     const st = snapshot();
     const summary: SessionSummary = {
       sessionId: s.id,
-      bandCode: bandIdRef.current.trim().toUpperCase().replace(/^CL837-?/, ''),
+      bandCode: bandCodeOf(bandIdRef.current),
       startedAt: s.startedAt,
       endedAt: Date.now(),
       activeSeconds: Math.round(st.activeSec),
@@ -211,7 +255,7 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
     };
     sessionRef.current = null;
 
-    await flushSamples(s.id);
+    await flushSamples(s.id).catch(() => {});
     try {
       await finishSession(summary);
     } catch {
@@ -222,11 +266,12 @@ export function useWorkoutSession(profile: Profile, useMock = false) {
 
   const disconnect = useCallback(async () => {
     if (statusRef.current === 'running') await stop();
+    setStatusBoth('idle'); // set first so a pending reconnect loop aborts
     await client.disconnect();
     setBpm(null);
     setZone(null);
-    setStatusBoth('idle');
+    setBattery(null);
   }, [client, stop]);
 
-  return { status, error, bpm, zone, battery, stats, connect, start, stop, disconnect };
+  return { status, error, bpm, zone, battery, stats, bandId, connect, start, stop, disconnect };
 }
