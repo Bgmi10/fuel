@@ -107,12 +107,17 @@ export async function shouldLoop(broadcast: {
   dateKey: string;
   tvs: { tvDeviceId: string }[];
   sessions?: unknown;
+  nextSessionStartsAt?: Date | null;
 }): Promise<boolean> {
   if (parseSessions(broadcast.sessions).length > 0) {
     return true; // loops until the session's stop time
   }
 
   const tvIds = broadcast.tvs.map((tv) => tv.tvDeviceId);
+
+  if (broadcast.nextSessionStartsAt) {
+    return false; // timed session: one run, then the TV waits for the next start
+  }
 
   if (tvIds.length === 0) {
     return false;
@@ -878,6 +883,35 @@ export async function startDueBroadcasts(
  * (A looping broadcast runs until an admin stops it or the next schedule
  * starts and replaces it.)
  */
+
+/** Gap between the end of one run and the next auto-start. *//** Business rule: sessions run in whole-hour slots. Use 5 * 60_000 only while testing. */
+const SLOT_MS = 60 * 60_000;
+
+/**
+ * Next auto-start = start time + the whole slots the workout needs.
+ * 6:00 start, 45 min workout -> 7:00. 6:00 start, 75 min workout -> 8:00.
+ * Returns null if the next start would fall on the next day.
+ */
+function nextRunAt(broadcast: FullBroadcast, totalMs: number, now: number): Date | null {
+  if (!broadcast.nextSessionStartsAt || !broadcast.startedAt) return null;
+  if (parseSessions(broadcast.sessions).length > 0) return null;
+
+  const slots = Math.max(1, Math.ceil(totalMs / SLOT_MS));
+  let nextMs = broadcast.startedAt.getTime() + slots * SLOT_MS;
+
+  // Paused or started late: skip to the next free slot, never a past time
+  while (nextMs <= now) nextMs += SLOT_MS;
+
+  const dayEndMs = Date.parse(broadcast.dateKey + "T23:59:59+05:30");
+  return nextMs <= dayEndMs ? new Date(nextMs) : null;
+}
+
+/**
+ * Finishes LIVE broadcasts whose plan has run out.
+ * - Has an auto-start time: goes back to SCHEDULED for the next hourly slot
+ *   (the TV is told "completed" so it shows the heart rate summary).
+ * - No auto-start time: loops, or completes, as before.
+ */
 export async function completeFinishedBroadcasts(
   now: number = Date.now()
 ): Promise<FullBroadcast[]> {
@@ -906,17 +940,28 @@ export async function completeFinishedBroadcasts(
         continue;
       }
 
+      const next = nextRunAt(broadcast, longest, now);
+
+      console.log("[repeat]", broadcast.id, {
+        startedAt: broadcast.startedAt,
+        longest,
+        next,
+      });
+
       const result = await prisma.workoutBroadcast.updateMany({
         where: { id: broadcast.id, status: "LIVE" },
         data: {
-          status: "COMPLETED",
+          // startedAt and endedAt stay, so the summary screen can use them
+          ...(next
+            ? { status: "SCHEDULED", nextSessionStartsAt: next }
+            : { status: "COMPLETED" }),
           endedAt: new Date(now),
           version: { increment: 1 },
         },
       });
 
       if (result.count > 0) {
-        finished.push(await loadBroadcast(broadcast.id));
+        finished.push({ ...(await loadBroadcast(broadcast.id)), status: "COMPLETED" });
       }
     }
   }
@@ -972,6 +1017,10 @@ export async function syncLoopFlags(): Promise<FullBroadcast[]> {
  * Ends sessions whose stop time has passed: back to SCHEDULED for the next
  * one, or COMPLETED after the last. Returns those that were on a TV.
  */
+/**
+ * Ends sessions whose stop time has passed: back to SCHEDULED for the next
+ * one, or COMPLETED after the last. Returns those that were on a TV.
+ */
 export async function rollSessions(now: number = Date.now()): Promise<FullBroadcast[]> {
   const rows = await prisma.workoutBroadcast.findMany({
     where: { status: { in: ["SCHEDULED", "LIVE", "PAUSED"] }, sessions: { not: Prisma.DbNull } },
@@ -990,8 +1039,12 @@ export async function rollSessions(now: number = Date.now()): Promise<FullBroadc
       where: { id: row.id, status: row.status, version: row.version },
       data: {
         ...(next
-          ? { status: "SCHEDULED", nextSessionStartsAt: new Date(next.startMs), startedAt: null, endedAt: null }
-          : { status: "COMPLETED", endedAt: new Date(now) }),
+          ? { status: "SCHEDULED", nextSessionStartsAt: new Date(next.startMs) }
+          : { status: "COMPLETED" }),
+        // Keep the real run times for the summary screen
+        ...(row.status !== "SCHEDULED"
+          ? { endedAt: new Date(Math.min(now, current?.stopMs ?? now)) }
+          : {}),
         pausedAt: null,
         pausedTotalMs: 0,
         version: { increment: 1 },

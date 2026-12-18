@@ -8,6 +8,12 @@
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Fuel uses the camera to scan the barcode on your heart rate band."
+        }
+      ],
       "expo-router",
       "@react-native-community/datetimepicker",
       "expo-secure-store",
@@ -52,9 +58,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "57fc6336-5eb4-4f93-b1b9-6b8e396f142a"
+        "projectId": "ff53051b-1f19-46ec-9807-3389318dba6c"
       }
     },
-    "owner": "nmasdase"
+    "owner": "dasdklsda"
   }
 }

@@ -694,6 +694,13 @@ export default function WorkoutBroadcastsPage() {
     setShowAllSchedules(false);
   }
 
+  function duplicate(broadcast: Broadcast) {
+    setError("");
+    setSuccess("");
+    resetPicker();
+    setDraft({ ...draftFromBroadcast(broadcast), id: null, nextSession: "", sessions: [] });
+  }
+
   function openPreview(broadcast: Broadcast, tvId?: string) {
     const tvName = broadcast.tvs.find((tv) => tv.tvDeviceId === tvId)?.tvDevice.name;
     const result = previewFromDraft(draftFromBroadcast(broadcast), tvId, tvName);
@@ -1370,6 +1377,7 @@ setSelectedDate(draft.dateKey);
                     onPreview={(tvId) => openPreview(broadcast, tvId)}
                     onControl={(action) => void control(broadcast, action)}
                     onDelete={() => void remove(broadcast)}
+                    onDuplicate={() => duplicate(broadcast)}
                   />
                 ))
               )}
@@ -1577,9 +1585,30 @@ setSelectedDate(draft.dateKey);
                     </div>
                   </Section>
 
-                                    <Section title="Session timings">
-                    <SessionTimings value={draft.sessions} onChange={(sessions) => patch({ sessions })} />
-                  </Section>
+                  <Section title="Session timings">
+  <SessionTimings value={draft.sessions} onChange={(sessions) => patch({ sessions })} />
+
+  {overall && "totalMs" in overall && draft.nextSession && (
+    <button
+      type="button"
+      className="mt-2 text-xs text-lime-400 hover:text-lime-300"
+      onClick={() => {
+        const length = Math.ceil((overall.totalMs ?? 0) / 60_000);
+        const [h, m] = draft.nextSession.slice(11).split(":").map(Number);
+        const time = (n: number) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+
+        patch({
+          sessions: [0, 1, 2]
+            .map((i) => h * 60 + m + i * (length + 15))
+            .filter((start) => start + length < 1440)
+            .map((start) => ({ start: time(start), stop: time(start + length) })),
+        });
+      }}
+    >
+      Generate 3 sessions (15 min break)
+    </button>
+  )}
+</Section>
 
 <Section title="Timer Settings">
                   <div className="sm:col-span-2 lg:col-span-3">
@@ -1651,9 +1680,7 @@ setSelectedDate(draft.dateKey);
                           <p className="mt-1.5 text-[11px] text-zinc-600">
                                                         {draft.sessions.length > 0 && <strong>Ignored while session timings are set. </strong>}
 The broadcast starts on its own at this exact time. Leave it empty
-                            to start it manually with "Start now". After the cool down it
-                            loops from the beginning unless another timed broadcast is
-                            scheduled later that day.
+                            to start it manually with "Start now". It then runs once for the overall timer length and the TV shows the heart rate summary until the next session. Without a start time it loops until stopped.
                           </p>
                         </Field>
                       </div>
@@ -1982,6 +2009,7 @@ function BroadcastCard({
   onPreview,
   onControl,
   onDelete,
+  onDuplicate,
 }: {
   broadcast: Broadcast;
   busy: boolean;
@@ -1990,6 +2018,7 @@ function BroadcastCard({
   onPreview: (tvId?: string) => void;
   onControl: (action: "start" | "pause" | "resume" | "stop") => void;
   onDelete: () => void;
+  onDuplicate: () => void;
 }) {
   const running = isRunning(broadcast.status);
   const editable = broadcast.status === "SCHEDULED" || broadcast.status === "DRAFT";
@@ -2127,6 +2156,17 @@ function BroadcastCard({
           Use Edit layout to reorder, add or remove videos live. Timers can't be changed
           while running.
         </p>
+      )}
+
+      {!running && (
+        <button
+          type="button"
+          onClick={onDuplicate}
+          disabled={busy}
+          className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-zinc-800 px-2 py-1.5 text-[11px] text-zinc-300 hover:border-lime-400/40 hover:text-lime-300"
+        >
+          Duplicate as new broadcast
+        </button>
       )}
 
       {!running && (
