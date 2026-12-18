@@ -8,15 +8,33 @@ import { Flashlight, FlashlightOff, X } from 'lucide-react-native';
 
 const ACCENT = '#a3e635';
 
-// The band only has a printed number (e.g. 990129030), so we read text, not a barcode.
-// Accepts 8-12 digits. Returns null unless exactly one such number is visible,
-// so stray numbers on the label never get picked by mistake.
+// The band has its ID engraved on the back as "ID:0991537" (7 digits, can start with 0).
+// Engraved text makes OCR swap look-alike characters, so letters in the number part
+// are mapped back to digits. The result is always a string, so leading zeros stay.
+const LOOKALIKE: Record<string, string> = {
+  O: '0', o: '0', Q: '0', D: '0', I: '1', i: '1', l: '1', '|': '1',
+  Z: '2', z: '2', S: '5', s: '5', G: '6', B: '8',
+};
+const fixDigits = (t: string) =>
+  t.split('').map((c) => LOOKALIKE[c] ?? c).join('');
+
 export function findBandId(raw: string): string | null {
-  const joined = (raw ?? '').replace(/(\d)[ \t.-]+(?=\d)/g, '$1'); // "9901 29030" -> "990129030"
-  const found = joined.match(/\d{8,12}/g);
-  if (!found) return null;
-  const unique = Array.from(new Set(found));
-  return unique.length === 1 ? unique[0] : null;
+  const text = (raw ?? '').replace(/\r/g, '');
+
+  // 1) the whole text is just a bare number (e.g. a barcode that carries the ID)
+  const bare = text.trim().match(/^(\d{6,10})$/);
+  if (bare) return bare[1];
+
+  // 2) anchored on the "ID:" label (also tolerates "lD", "1D", missing colon)
+  const m = text.match(
+    /(?:^|[^0-9A-Za-z])[I1l|][D0O]\s*[:;.,!]?\s*([0-9OoQDIil|ZzSsGB]{6,10})(?![0-9A-Za-z])/m
+  );
+  if (m) {
+    const id = fixDigits(m[1]);
+    if (/^\d{6,10}$/.test(id)) return id;
+  }
+
+  return null;
 }
 
 function Corner({ pos }: { pos: 'tl' | 'tr' | 'bl' | 'br' }) {
@@ -43,6 +61,8 @@ function ScannerBody({
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
   const [ready, setReady] = useState(false);
+  const [zoom, setZoom] = useState(0);
+  const [candidate, setCandidate] = useState<string | null>(null);
   const cameraRef = useRef<CameraView>(null);
   const done = useRef(false);
 
@@ -56,12 +76,13 @@ function ScannerBody({
   useEffect(() => {
     if (!granted || !ready) return;
     let cancelled = false;
+    const votes = new Map<string, number>();
 
     (async () => {
       while (!cancelled && !done.current) {
         try {
           const photo = await cameraRef.current?.takePictureAsync({
-            quality: 0.5,
+            quality: 0.9,
             skipProcessing: true,
             shutterSound: false,
           });
@@ -69,9 +90,15 @@ function ScannerBody({
             const result = await TextRecognition.recognize(photo.uri);
             const id = findBandId(result.text);
             if (id && !cancelled && !done.current) {
-              done.current = true;
-              onDetected(id);
-              return;
+              // accept only when two frames agree, so a single misread never gets through
+              const n = (votes.get(id) ?? 0) + 1;
+              votes.set(id, n);
+              setCandidate(id);
+              if (n >= 2) {
+                done.current = true;
+                onDetected(id);
+                return;
+              }
             }
           }
         } catch {
@@ -94,6 +121,7 @@ function ScannerBody({
           style={StyleSheet.absoluteFill}
           facing="back"
           enableTorch={torch}
+          zoom={zoom}
           onCameraReady={() => setReady(true)}
           // bonus: if a band ever carries a barcode / QR, that works too
           barcodeScannerSettings={{ barcodeTypes: ['code128', 'code39', 'ean13', 'qr'] }}
@@ -112,7 +140,7 @@ function ScannerBody({
         <Pressable onPress={onClose} style={styles.roundBtn} hitSlop={8}>
           <X color="white" size={20} />
         </Pressable>
-        <Text style={styles.title}>Scan band number</Text>
+        <Text style={styles.title}>Scan band ID</Text>
         <Pressable
           onPress={() => setTorch((t) => !t)}
           disabled={!granted}
@@ -134,8 +162,17 @@ function ScannerBody({
               <Corner pos="br" />
             </View>
             <View style={styles.pill}>
-              <Text style={styles.pillText}>Hold the band so the number on the back sits inside the frame</Text>
-              <Text style={styles.pillSub}>It fills in automatically when detected</Text>
+              {candidate ? (
+                <>
+                  <Text style={styles.pillText}>Reading {candidate}… confirming</Text>
+                  <Text style={styles.pillSub}>Hold steady for a moment</Text>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.pillText}>Put “ID:” and the number on the back inside the frame</Text>
+                  <Text style={styles.pillSub}>Hold 10–15 cm away, tilt slightly if there is glare</Text>
+                </>
+              )}
             </View>
           </>
         ) : (
@@ -152,6 +189,11 @@ function ScannerBody({
       </View>
 
       <View style={[styles.bottom, { paddingBottom: insets.bottom + 16 }]}>
+        {granted && (
+          <Pressable onPress={() => setZoom((z) => (z === 0 ? 0.2 : 0))} style={styles.zoomChip} hitSlop={8}>
+            <Text style={styles.zoomText}>Zoom {zoom === 0 ? '1×' : '2×'}</Text>
+          </Pressable>
+        )}
         <Pressable onPress={onClose} hitSlop={10}>
           <Text style={styles.link}>Enter ID manually instead</Text>
         </Pressable>
@@ -220,5 +262,13 @@ const styles = StyleSheet.create({
   allowBtn: { marginTop: 12, backgroundColor: ACCENT, borderRadius: 999, paddingHorizontal: 24, paddingVertical: 12 },
   allowText: { color: '#000', fontWeight: '700' },
   bottom: { alignItems: 'center', paddingTop: 8 },
+  zoomChip: {
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    borderRadius: 999,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    marginBottom: 14,
+  },
+  zoomText: { color: '#fff', fontWeight: '600' },
   link: { color: ACCENT, fontSize: 15, fontWeight: '600' },
 });
