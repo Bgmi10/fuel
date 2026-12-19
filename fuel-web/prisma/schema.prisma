@@ -680,7 +680,7 @@ model Member {
 
   status MemberStatus @default(ACTIVE)
 
-heartRateSessions HeartRateSession[]
+  heartRateSessions HeartRateSession[]
   subscriptions Subscription[]
   attendances   MemberAttendance[]
 
