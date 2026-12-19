@@ -1,13 +1,23 @@
+
 import axios from "axios";
 import { sendEmail } from "@/src/lib/services/email";
 import { prisma } from "@/prisma";
 import { NextRequest, NextResponse } from "next/server";
 
 // =========================================================
+// ANDROID APP STORE REVIEW CONFIGURATION
+// =========================================================
+
+const REVIEW_PHONE_NUMBER = "8888888888";
+
+// =========================================================
 // FAST2SMS DLT SMS HELPER
 // =========================================================
 
-async function sendOtpSms(phone: string, otp: string): Promise<boolean> {
+async function sendOtpSms(
+  phone: string,
+  otp: string
+): Promise<boolean> {
   try {
     const apiKey = process.env.FAST2SMS_API_KEY;
     const senderId = process.env.FAST2SMS_SENDER_ID;
@@ -19,22 +29,24 @@ async function sendOtpSms(phone: string, otp: string): Promise<boolean> {
       );
     }
 
-    const response = await axios.get("https://www.fast2sms.com/dev/bulkV2", {
-      headers: {
-        authorization: apiKey,
-      },
-      params: {
-        route: "dlt",
-        sender_id: senderId,
-        message: messageId,
-        variables_values: otp, // single {#var#} in the template
-        flash: 0,
-        numbers: phone, // plain 10-digit number, no 91 prefix
-      },
-      timeout: 10000,
-    });
+    const response = await axios.get(
+      "https://www.fast2sms.com/dev/bulkV2",
+      {
+        headers: {
+          authorization: apiKey,
+        },
+        params: {
+          route: "dlt",
+          sender_id: senderId,
+          message: messageId,
+          variables_values: otp,
+          flash: 0,
+          numbers: phone,
+        },
+        timeout: 10000,
+      }
+    );
 
-    // Fast2SMS returns { return: true, request_id, message: [...] } on success
     if (response.data?.return !== true) {
       console.error("FAST2SMS ERROR:", response.data);
       return false;
@@ -46,6 +58,7 @@ async function sendOtpSms(phone: string, otp: string): Promise<boolean> {
       "SMS OTP ERROR:",
       error.response?.data || error.message
     );
+
     return false;
   }
 }
@@ -77,11 +90,19 @@ async function sendOtpEmail(
   }
 }
 
+// =========================================================
+// SEND OTP API
+// =========================================================
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
 
     const { type, value } = body;
+
+    // =====================================================
+    // VALIDATION
+    // =====================================================
 
     if (!type || !value) {
       return NextResponse.json(
@@ -108,14 +129,17 @@ export async function POST(req: NextRequest) {
         ? value.trim().toLowerCase()
         : value;
 
-    // =========================================================
-    // FIND MEMBER (BY PHONE OR EMAIL)
-    // =========================================================
+    // =====================================================
+    // FIND MEMBER
+    // =====================================================
 
     let member = null;
 
     if (type === "PHONE") {
-      const cleanPhone = String(normalizedValue).replace(/\D/g, "");
+      const cleanPhone = String(normalizedValue).replace(
+        /\D/g,
+        ""
+      );
 
       if (!cleanPhone) {
         return NextResponse.json(
@@ -155,9 +179,36 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // =========================================================
+    // =====================================================
+    // ANDROID APP STORE REVIEW BYPASS
+    // =====================================================
+
+    if (type === "PHONE") {
+      const cleanPhone = String(member.phone ?? "").replace(
+        /\D/g,
+        ""
+      );
+
+      const memberPhone = cleanPhone.slice(-10);
+
+      if (memberPhone === REVIEW_PHONE_NUMBER) {
+        console.log("Android review account OTP bypass");
+
+        return NextResponse.json({
+          success: true,
+          message: "Review account verified successfully",
+          reviewBypass: true,
+          channels: {
+            sms: false,
+            email: false,
+          },
+        });
+      }
+    }
+
+    // =====================================================
     // GENERATE + STORE OTP
-    // =========================================================
+    // =====================================================
 
     const otp = Math.floor(
       100000 + Math.random() * 900000
@@ -177,10 +228,9 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // =========================================================
+    // =====================================================
     // SEND OTP ON BOTH CHANNELS
-    // (regardless of whether the user entered phone or email)
-    // =========================================================
+    // =====================================================
 
     const memberPhone = member.phone
       ? String(member.phone).replace(/\D/g, "").slice(-10)
@@ -190,14 +240,15 @@ export async function POST(req: NextRequest) {
       memberPhone.length === 10
         ? sendOtpSms(memberPhone, otp)
         : Promise.resolve(false),
+
       member.email
         ? sendOtpEmail(member.email, member.name, otp)
         : Promise.resolve(false),
     ]);
 
-    // =========================================================
-    // CHECK WHETHER AT LEAST ONE CHANNEL SUCCEEDED
-    // =========================================================
+    // =====================================================
+    // CHECK DELIVERY STATUS
+    // =====================================================
 
     if (!smsSent && !emailSent) {
       return NextResponse.json(
@@ -213,14 +264,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // =====================================================
+    // SUCCESS RESPONSE
+    // =====================================================
+
     return NextResponse.json({
       success: true,
       message: "OTP sent successfully",
+      reviewBypass: false,
       channels: {
         sms: smsSent,
         email: emailSent,
       },
     });
+
   } catch (error) {
     console.error("SEND OTP ROUTE ERROR:", error);
 
