@@ -307,16 +307,16 @@ useEffect(() => {
           setGstSettings({
             cgstPercentage:
               data.setting
-                .cgstPercentage || 2.5,
+                .cgstPercentage || 0,
 
             sgstPercentage:
               data.setting
-                .sgstPercentage || 2.5,
+                .sgstPercentage || 0,
           });
         } else {
           setGstSettings({
-            cgstPercentage: 2.5,
-            sgstPercentage: 2.5,
+            cgstPercentage: 0,
+            sgstPercentage: 0,
           });
         }
       } catch (error) {
@@ -326,8 +326,8 @@ useEffect(() => {
         );
 
         setGstSettings({
-          cgstPercentage: 2.5,
-          sgstPercentage: 2.5,
+          cgstPercentage: 0,
+          sgstPercentage: 0,
         });
       }
     };
