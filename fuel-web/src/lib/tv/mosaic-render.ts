@@ -2,8 +2,8 @@
  * Builds ONE 1280x646 H.264 video out of N exercise clips (a tile grid), so a weak TV only has
  * to decode a single easy stream. 1280x646 matches the TV area between header and progress bar.
  *
- *  - Grid maths as in gridColumns(); no gaps, a short last row stretches to full width.
- *  - Exercise name at the top center of every video tile.
+ *  - Grid maths as in gridColumns(); thin gap between tiles only, a short last row stretches to full width.
+ *  - No title or number overlay on video tiles.
  *  - Every clip is retimed by a few percent so each one ends exactly when the mosaic ends:
  *    the mosaic loops with no visible jump.
  *  - No audio. H.264 Main level 3.1 (the profile your TV already plays).
@@ -21,6 +21,8 @@ export const MOSAIC_W = 1280;
 export const MOSAIC_H = 646;
 
 const FPS = 30;
+// Half of the line between two tiles, in px (keep it even). Outer edges have no gap.
+const HALF_GAP = 4;
 const BG = "0x0b0b0d"; // canvas colour
 const TILE_BG = "0x1b1b1f"; // behind clips that do not fill their tile
 const FONT =
@@ -31,7 +33,7 @@ const MIN_LOOP_S = 6;
 const MAX_LOOP_S = 24;
 
 /** Bump to force every cached mosaic to render again (layout or encoder change). */
-const PROFILE_VERSION = 3;
+const PROFILE_VERSION = 5;
 
 export interface MosaicItem {
   /** null => name-only tile */
@@ -76,7 +78,7 @@ export function gridColumns(count: number, widthPx: number, heightPx: number): n
 
 const even = (n: number) => Math.max(0, Math.floor(n / 2) * 2);
 
-/** Edge-to-edge rectangles of every tile (all even numbers, as H.264 needs). */
+/** Rectangles, edge to edge on the outside, of every tile (all even numbers, as H.264 needs). */
 export function layout(count: number): Rect[] {
   const columns = gridColumns(count, MOSAIC_W, MOSAIC_H);
   const rows = Math.ceil(count / columns);
@@ -90,7 +92,17 @@ export function layout(count: number): Rect[] {
     const x = even(cellW * column);
     const y = even(cellH * row);
 
-    return { x, y, w: even(cellW * (column + 1)) - x, h: even(cellH * (row + 1)) - y };
+    const left = column > 0 ? HALF_GAP : 0;
+    const right = column < inRow - 1 ? HALF_GAP : 0;
+    const top = row > 0 ? HALF_GAP : 0;
+    const bottom = row < rows - 1 ? HALF_GAP : 0;
+
+    return {
+      x: x + left,
+      y: y + top,
+      w: even(cellW * (column + 1)) - x - left - right,
+      h: even(cellH * (row + 1)) - y - top - bottom,
+    };
   });
 }
 
@@ -252,7 +264,6 @@ export async function renderMosaic(
       const textFile = path.join(workDir, `name-${i}.txt`);
 
       if (clip.file) {
-        fs.writeFileSync(textFile, clip.name);
         inputArgs.push("-stream_loop", "-1", "-i", clip.file);
 
         // Fill (crop) only when little gets cut off, otherwise show the whole video.
@@ -263,10 +274,7 @@ export async function renderMosaic(
             `pad=${r.w}:${r.h}:(ow-iw)/2:(oh-ih)/2:color=${TILE_BG}`;
 
         chains.push(
-          `[${i}:v]setpts=PTS*${factors[i].toFixed(5)},fps=${FPS},${fit},setsar=1,` +
-            `drawtext=fontfile=${FONT}:textfile=${textFile}:expansion=none` +
-            `:fontsize=${Math.round(r.h * 0.055)}:fontcolor=white` +
-            `:box=1:boxcolor=black@0.6:boxborderw=6:x=(w-text_w)/2:y=10[t${i}]`
+          `[${i}:v]setpts=PTS*${factors[i].toFixed(5)},fps=${FPS},${fit},setsar=1[t${i}]`
         );
       } else {
         fs.writeFileSync(textFile, wrapName(clip.name));
