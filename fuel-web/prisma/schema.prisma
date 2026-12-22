@@ -296,6 +296,18 @@ model WorkoutBroadcast {
   branchId String
 
   dateKey String // "2026-10-11"
+    // ---- L-shape ad (image only), shown during every rest phase ----
+  lShapeAdId         String?
+  lShapeImageUrl     String?  // snapshot: the TV never reads the Ad table
+  lShapeScalePercent Int      @default(75) // size of the workout video (% of the screen), top-right
+
+  // ---- idle screen ----
+  idleScreenSeconds  Int      @default(10) // default length of the next-session card between ads
+
+  lShapeAd  Ad?                        @relation("BroadcastLShapeAd", fields: [lShapeAdId], references: [id], onDelete: SetNull)
+  idleItems WorkoutBroadcastIdleItem[]
+
+  @@index([lShapeAdId])
 
   mode   WorkoutBroadcastMode
   status WorkoutBroadcastStatus @default(DRAFT)
@@ -343,6 +355,64 @@ sessions Json?
   @@index([branchId, dateKey])
   @@index([branchId, status])
   @@index([scheduleId])
+}
+
+enum AdKind {
+  IMAGE
+  VIDEO
+}
+
+enum AdFormat {
+  FULLSCREEN // idle-screen ads (16:9)
+  L_SHAPE    // always an image, 16:9 canvas with a window for the workout video
+}
+
+// Central library, like WorkoutVideo. Files live on S3 (via /api/upload).
+model Ad {
+  id              String   @id @default(cuid())
+  name            String
+  kind            AdKind
+  format          AdFormat @default(FULLSCREEN)
+  mediaUrl        String
+  thumbnailUrl    String?
+  width           Int?
+  height          Int?
+  durationSeconds Int?     // VIDEO: its own length. IMAGE: default seconds on screen.
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  idleItems        WorkoutBroadcastIdleItem[]
+  lShapeBroadcasts WorkoutBroadcast[]         @relation("BroadcastLShapeAd")
+
+  @@index([format, isActive])
+}
+
+enum IdleItemKind {
+  IMAGE
+  VIDEO
+  IDLE_SCREEN // the next-session card
+}
+
+// The idle timeline after a broadcast ends: ad, idle screen, ad, ... It loops until the
+// next session starts. A snapshot, like WorkoutBroadcastExercise. The same ad can appear
+// in many rows (duplicate), and any row's length can be edited.
+model WorkoutBroadcastIdleItem {
+  id              String       @id @default(cuid())
+  broadcastId     String
+  sortOrder       Int
+  kind            IdleItemKind
+  durationSeconds Int          // IMAGE / IDLE_SCREEN: set on the dashboard. VIDEO: its own length.
+  mediaUrl        String?      // null for IDLE_SCREEN
+  thumbnailUrl    String?
+  adId            String?      // origin reference only
+
+  broadcast WorkoutBroadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  ad        Ad?              @relation(fields: [adId], references: [id], onDelete: SetNull)
+
+  // PATCH replaces the items in one transaction (deleteMany + createMany).
+  @@unique([broadcastId, sortOrder])
+  @@index([adId])
 }
 
 model WorkoutBroadcastExercise {

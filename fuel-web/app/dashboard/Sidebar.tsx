@@ -120,6 +120,11 @@ const navSections: NavSection[] = [
         icon: MonitorPlay,
       },
       {
+        label: "Ads",
+        href: "/dashboard/ads",
+        icon: MonitorPlay
+      },
+      {
         label: "Workout Videos",
         href: "/dashboard/workout-videos",
         icon: Video,

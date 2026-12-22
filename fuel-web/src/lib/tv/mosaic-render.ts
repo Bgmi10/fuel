@@ -1,9 +1,9 @@
 /**
- * Builds ONE 1280x720 H.264 video out of N exercise clips (a tile grid), so a weak TV only has
- * to decode a single easy stream.
+ * Builds ONE 1280x646 H.264 video out of N exercise clips (a tile grid), so a weak TV only has
+ * to decode a single easy stream. 1280x646 matches the TV area between header and progress bar.
  *
- *  - Same grid maths as the TV app / admin (gridColumns, last row centered).
- *  - A gap between tiles and a number badge (1, 2, 3 ...) top-right on every tile.
+ *  - Grid maths as in gridColumns(); no gaps, a short last row stretches to full width.
+ *  - Exercise name at the top center of every video tile.
  *  - Every clip is retimed by a few percent so each one ends exactly when the mosaic ends:
  *    the mosaic loops with no visible jump.
  *  - No audio. H.264 Main level 3.1 (the profile your TV already plays).
@@ -18,11 +18,10 @@ import os from "node:os";
 import path from "node:path";
 
 export const MOSAIC_W = 1280;
-export const MOSAIC_H = 720;
+export const MOSAIC_H = 646;
 
 const FPS = 30;
-const GAP = 6; // px inset on every side of a tile => 12 px between two tiles
-const BG = "0x0b0b0d"; // canvas / gap colour
+const BG = "0x0b0b0d"; // canvas colour
 const TILE_BG = "0x1b1b1f"; // behind clips that do not fill their tile
 const FONT =
   process.env.MOSAIC_FONT || "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
@@ -32,7 +31,7 @@ const MIN_LOOP_S = 6;
 const MAX_LOOP_S = 24;
 
 /** Bump to force every cached mosaic to render again (layout or encoder change). */
-const PROFILE_VERSION = 2;
+const PROFILE_VERSION = 3;
 
 export interface MosaicItem {
   /** null => name-only tile */
@@ -53,7 +52,7 @@ export interface Rect {
   h: number;
 }
 
-// ---- Layout (keep identical to gridColumns() in BroadcastScreen.kt / tv-screen.tsx) -------
+// ---- Layout ----------------------------------------------------------------------------
 export function gridColumns(count: number, widthPx: number, heightPx: number): number {
   if (count <= 1) return 1;
 
@@ -75,31 +74,24 @@ export function gridColumns(count: number, widthPx: number, heightPx: number): n
   return best;
 }
 
-const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
+const even = (n: number) => Math.max(0, Math.floor(n / 2) * 2);
 
-/** Rectangles of every tile (all even numbers, as H.264 needs). */
+/** Edge-to-edge rectangles of every tile (all even numbers, as H.264 needs). */
 export function layout(count: number): Rect[] {
   const columns = gridColumns(count, MOSAIC_W, MOSAIC_H);
   const rows = Math.ceil(count / columns);
-  const cellW = MOSAIC_W / columns;
   const cellH = MOSAIC_H / rows;
-  const rects: Rect[] = [];
 
-  for (let i = 0; i < count; i++) {
+  return Array.from({ length: count }, (_, i) => {
     const row = Math.floor(i / columns);
     const column = i % columns;
     const inRow = row === rows - 1 ? count - row * columns : columns;
-    const lead = cellW * ((columns - inRow) / 2);
+    const cellW = MOSAIC_W / inRow;
+    const x = even(cellW * column);
+    const y = even(cellH * row);
 
-    rects.push({
-      x: even(lead + cellW * column + GAP),
-      y: even(cellH * row + GAP),
-      w: even(cellW - GAP * 2),
-      h: even(cellH - GAP * 2),
-    });
-  }
-
-  return rects;
+    return { x, y, w: even(cellW * (column + 1)) - x, h: even(cellH * (row + 1)) - y };
+  });
 }
 
 // ---- Cache key -------------------------------------------------------------------------
@@ -109,7 +101,7 @@ export function mosaicHash(items: MosaicItem[]): string {
     v: PROFILE_VERSION,
     W: MOSAIC_W,
     H: MOSAIC_H,
-    items: items.map((item) => (item.videoUrl ? { u: item.videoUrl } : { n: item.name })),
+    items: items.map((item) => ({ u: item.videoUrl, n: item.name })),
   });
 
   return crypto.createHash("sha1").update(payload).digest("hex");
@@ -200,7 +192,6 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<void> {
   });
 }
 
-
 function probeDuration(file: string): Promise<number> {
   return new Promise((resolve) => {
     execFile(
@@ -258,26 +249,32 @@ export async function renderMosaic(
   try {
     clips.forEach((clip, i) => {
       const r = rects[i];
-      const badgeSize = Math.min(64, Math.max(26, Math.round(r.h * 0.11)));
-      const badge =
-        `drawtext=fontfile=${FONT}:text='${i + 1}':fontsize=${badgeSize}:fontcolor=white` +
-        `:box=1:boxcolor=black@0.7:boxborderw=${Math.round(badgeSize * 0.3)}` +
-        `:x=w-tw-${Math.round(badgeSize * 0.7)}:y=${Math.round(badgeSize * 0.4)}`;
+      const textFile = path.join(workDir, `name-${i}.txt`);
 
       if (clip.file) {
+        fs.writeFileSync(textFile, clip.name);
         inputArgs.push("-stream_loop", "-1", "-i", clip.file);
+
+        // Fill (crop) only when little gets cut off, otherwise show the whole video.
+        const fill = Math.abs(Math.log(r.w / r.h / (16 / 9))) < 0.2;
+        const fit = fill
+          ? `scale=${r.w}:${r.h}:force_original_aspect_ratio=increase,crop=${r.w}:${r.h}`
+          : `scale=${r.w}:${r.h}:force_original_aspect_ratio=decrease,` +
+            `pad=${r.w}:${r.h}:(ow-iw)/2:(oh-ih)/2:color=${TILE_BG}`;
+
         chains.push(
-          `[${i}:v]setpts=PTS*${factors[i].toFixed(5)},fps=${FPS},` +
-            `scale=${r.w}:${r.h}:force_original_aspect_ratio=decrease,` +
-            `pad=${r.w}:${r.h}:(ow-iw)/2:(oh-ih)/2:color=${TILE_BG},${badge}[t${i}]`
+          `[${i}:v]setpts=PTS*${factors[i].toFixed(5)},fps=${FPS},${fit},setsar=1,` +
+            `drawtext=fontfile=${FONT}:textfile=${textFile}:expansion=none` +
+            `:fontsize=${Math.round(r.h * 0.055)}:fontcolor=white` +
+            `:box=1:boxcolor=black@0.6:boxborderw=6:x=(w-text_w)/2:y=10[t${i}]`
         );
       } else {
-        const textFile = path.join(workDir, `name-${i}.txt`);
         fs.writeFileSync(textFile, wrapName(clip.name));
         inputArgs.push("-f", "lavfi", "-i", `color=c=${TILE_BG}:s=${r.w}x${r.h}:r=${FPS}`);
         chains.push(
-          `[${i}:v]drawtext=fontfile=${FONT}:textfile=${textFile}:fontsize=${Math.round(r.h * 0.09)}` +
-            `:fontcolor=white:line_spacing=8:x=(w-text_w)/2:y=(h-text_h)/2,${badge}[t${i}]`
+          `[${i}:v]drawtext=fontfile=${FONT}:textfile=${textFile}:expansion=none` +
+            `:fontsize=${Math.round(r.h * 0.09)}:fontcolor=white:line_spacing=8` +
+            `:x=(w-text_w)/2:y=(h-text_h)/2[t${i}]`
         );
       }
 
@@ -297,8 +294,8 @@ export async function renderMosaic(
       "-map", "[v]",
       "-t", duration.toFixed(3),
       "-c:v", "libx264",
-"-threads:v", String(threads),
-"-profile:v", "main", "-level", "3.1",
+      "-threads:v", String(threads),
+      "-profile:v", "main", "-level", "3.1",
       "-preset", "veryfast", "-crf", "23", "-maxrate", "2500k", "-bufsize", "5000k",
       "-g", String(FPS * 2), "-keyint_min", String(FPS * 2), "-sc_threshold", "0",
       "-an", "-movflags", "+faststart",

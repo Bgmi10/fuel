@@ -147,6 +147,8 @@ export interface BroadcastPlan {
    * for the admin preview. null => nothing to render (timer-only, or no videos).
    */
   mosaic?: PlanMosaic | null;
+  /** L-shape ad drawn during the Rest phase. Set by buildTvPlans. null/absent => none. */
+  lShape?: { imageUrl: string; scalePercent: number } | null;
 }
 
 export class PlanError extends Error {

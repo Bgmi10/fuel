@@ -1,7 +1,7 @@
 @echo off
 rem Seeds test members + the 1:35-2:00 summary data, opens the live sessions,
 rem then keeps them alive every 5 seconds. Press Ctrl+C to stop.
-set C=unruffled_sammet
+set C=upbeat_snyder
 set DB=ll
 cd /d "%~dp0"
 docker exec -i %C% psql -U postgres -d %DB% < 0-seed-members.sql

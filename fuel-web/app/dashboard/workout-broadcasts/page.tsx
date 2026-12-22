@@ -31,6 +31,7 @@ import { api, errorMessage } from "@/src/components/tv/api";
 import { LiveGridModal } from "@/src/components/tv/live-grid-modal";
 import { TvScreen, clock } from "@/src/components/tv/tv-screen";
 import { toDateKey } from "@/src/lib/tv/date-key";
+import { IdleTimeline, type AdOption, type DraftIdleItem } from "@/src/components/tv/idle-timeline";
 import { SessionTimings, loadSavedSessions, saveSessions } from "@/src/components/tv/session-timings";
 import { sessionsProblem, type Session } from "@/src/lib/tv/sessions";
 import { PlanError, buildPlan, type PlanExercise } from "@/src/lib/tv/plan";
@@ -149,6 +150,18 @@ interface Broadcast extends Timers {
   intensity: Intensity | null;
   nextSessionStartsAt: string | null;
     sessions: Session[] | null;
+  lShapeAdId: string | null;
+  lShapeScalePercent: number;
+  idleScreenSeconds: number;
+  idleItems: {
+    id: string;
+    sortOrder: number;
+    kind: "IMAGE" | "VIDEO" | "IDLE_SCREEN";
+    durationSeconds: number;
+    mediaUrl: string | null;
+    thumbnailUrl: string | null;
+    adId: string | null;
+  }[];
 exercises: BroadcastExercise[];
   tvs: BroadcastTv[];
 }
@@ -175,6 +188,10 @@ interface Draft {
   timers: TimerForm;
   /** Auto-start time (IST, datetime-local value). Empty = manual start only. */
   nextSession: string;
+  lShapeAdId: string;
+  lShapeScale: number;
+  idleScreenSeconds: number;
+  idleItems: DraftIdleItem[];
   sessions: Session[];
   exercises: DraftExercise[];
   /** tvDeviceId -> keys of the exercises that TV plays, in grid order */
@@ -345,7 +362,11 @@ function blankDraft(dateKey: string): Draft {
     timers: emptyTimers(),
     nextSession: "",
     sessions: [],
-    exercises: [],
+        lShapeAdId: "",
+    lShapeScale: 75,
+    idleScreenSeconds: 10,
+    idleItems: [],
+exercises: [],
     tvSelections: {},
   };
 }
@@ -389,6 +410,22 @@ function draftFromBroadcast(broadcast: Broadcast): Draft {
     intensity: broadcast.intensity ?? "",
     timers: timersToForm(broadcast),
     nextSession: toLocalInput(broadcast.nextSessionStartsAt),
+    lShapeAdId: broadcast.lShapeAdId ?? "",
+    lShapeScale: broadcast.lShapeScalePercent ?? 75,
+    idleScreenSeconds: broadcast.idleScreenSeconds ?? 10,
+    idleItems: (broadcast.idleItems ?? [])
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map(
+        (item): DraftIdleItem => ({
+          key: item.id,
+          kind: item.kind,
+          adId: item.adId,
+          mediaUrl: item.mediaUrl,
+          thumbnailUrl: item.thumbnailUrl,
+          durationSeconds: item.durationSeconds,
+        })
+      ),
     sessions: broadcast.sessions ?? [],
     exercises,
     tvSelections,
@@ -439,6 +476,9 @@ const STATUS_STYLE: Record<Status, string> = {
   CANCELLED: "bg-zinc-700/30 text-zinc-500 border-zinc-700",
 };
 
+/** Sessions run on the hour: the time free for ads is the hour minus the workout. */
+const SLOT_SECONDS = 3600;
+
 const inputClass =
   "w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-sm text-white outline-none placeholder:text-zinc-700 focus:border-lime-400";
 
@@ -479,6 +519,7 @@ export default function WorkoutBroadcastsPage() {
   const [manualName, setManualName] = useState("");
   const [replacingKey, setReplacingKey] = useState<string | null>(null);
   const [showAllSchedules, setShowAllSchedules] = useState(false);
+  const [ads, setAds] = useState<AdOption[]>([]);
 
   const { connected, tick } = useAdminRealtime(branchId);
 
@@ -519,7 +560,13 @@ export default function WorkoutBroadcastsPage() {
       .catch((loadError) => setError(errorMessage(loadError)));
   }, [branchId]);
 
-  const loadMonth = useCallback(
+    useEffect(() => {
+    api<AdOption[]>("/api/ads?active=true")
+      .then(setAds)
+      .catch((loadError) => setError(errorMessage(loadError)));
+  }, []);
+
+const loadMonth = useCallback(
     async (silent = false) => {
       if (!branchId) {
         return;
@@ -965,6 +1012,15 @@ export default function WorkoutBroadcastsPage() {
       return;
     }
 
+    const idleTotal = draft.idleItems.reduce((sum, item) => sum + item.durationSeconds, 0);
+
+    if (idleGap !== null && idleTotal > idleGap) {
+      setError(
+        `The idle items add up to ${idleTotal} s but only ${idleGap} s are free in the one-hour slot.`
+      );
+      return;
+    }
+
 const selectedTvIds = Object.keys(draft.tvSelections);
 
     if (draft.mode === "SCHEDULE") {
@@ -999,6 +1055,14 @@ const selectedTvIds = Object.keys(draft.tvSelections);
       ...parsed.values,
       sessions: draft.sessions.length ? draft.sessions : null,
       nextSessionStartsAt: draft.sessions.length ? null : fromLocalInput(draft.nextSession),
+      lShapeAdId: draft.lShapeAdId || null,
+      lShapeScalePercent: draft.lShapeScale,
+      idleScreenSeconds: draft.idleScreenSeconds,
+      idleItems: draft.idleItems.map((item) => ({
+        kind: item.kind,
+        adId: item.adId,
+        durationSeconds: item.durationSeconds,
+      })),
       exercises:
         draft.mode === "SCHEDULE"
           ? draft.exercises.map((exercise) =>
@@ -1104,6 +1168,22 @@ setSelectedDate(draft.dateKey);
       ? { totalMs: built.plan.totalMs }
       : { problem: built.problem };
   }, [draft, tvs]);
+
+  const lShapeAds = useMemo(() => ads.filter((ad) => ad.format === "L_SHAPE"), [ads]);
+  const idleAds = useMemo(() => ads.filter((ad) => ad.format === "FULLSCREEN"), [ads]);
+
+  // Free seconds between the end of this session and the next one on the same TVs.
+  // null => unknown or unlimited (no auto-start time, or nothing scheduled later today).
+ // Ad time is budgeted per one-hour slot: 1 hour minus the workout.
+// Start time, session timings and other broadcasts don't affect it.
+// null => the workout length can't be calculated yet.
+const idleGap = useMemo(() => {
+  if (!overall || !("totalMs" in overall)) {
+    return null;
+  }
+
+  return Math.max(0, Math.floor(SLOT_SECONDS - (overall.totalMs ?? 0) / 1000));
+}, [overall]);
 
   return (
     <div className="min-h-screen bg-zinc-950 px-4 py-6 text-white sm:px-6 lg:px-8">
@@ -1585,30 +1665,7 @@ setSelectedDate(draft.dateKey);
                     </div>
                   </Section>
 
-                  <Section title="Session timings">
-  <SessionTimings value={draft.sessions} onChange={(sessions) => patch({ sessions })} />
-
-  {overall && "totalMs" in overall && draft.nextSession && (
-    <button
-      type="button"
-      className="mt-2 text-xs text-lime-400 hover:text-lime-300"
-      onClick={() => {
-        const length = Math.ceil((overall.totalMs ?? 0) / 60_000);
-        const [h, m] = draft.nextSession.slice(11).split(":").map(Number);
-        const time = (n: number) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
-
-        patch({
-          sessions: [0, 1, 2]
-            .map((i) => h * 60 + m + i * (length + 15))
-            .filter((start) => start + length < 1440)
-            .map((start) => ({ start: time(start), stop: time(start + length) })),
-        });
-      }}
-    >
-      Generate 3 sessions (15 min break)
-    </button>
-  )}
-</Section>
+                
 
 <Section title="Timer Settings">
                   <div className="sm:col-span-2 lg:col-span-3">
@@ -1687,7 +1744,78 @@ The broadcast starts on its own at this exact time. Leave it empty
                     </div>
                   </Section>
 
-                  {draft.mode === "SCHEDULE" && (
+                  <Section title="Rest and idle screen ads">
+                    <div className="space-y-7">
+                      <div className="space-y-3">
+                        <Field label="L-shape ad (shown during the Rest phase)">
+                          <select
+                            value={draft.lShapeAdId}
+                            onChange={(event) => patch({ lShapeAdId: event.target.value })}
+                            className={inputClass}
+                          >
+                            <option value="">None</option>
+                            {lShapeAds.map((ad) => (
+                              <option key={ad.id} value={ad.id}>
+                                {ad.name}
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
+
+                        {(() => {
+                          const ad = lShapeAds.find((item) => item.id === draft.lShapeAdId);
+
+                          if (!ad) {
+                            return null;
+                          }
+
+                          return (
+                            <div className="grid items-center gap-3 sm:grid-cols-[minmax(0,320px)_1fr]">
+                              <div className="relative aspect-video overflow-hidden rounded-lg border border-zinc-800 bg-black">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={ad.mediaUrl} alt="" className="h-full w-full object-contain" />
+                                <div
+                                  className="pointer-events-none absolute right-0 top-0 border border-dashed border-lime-400 bg-lime-400/10"
+                                  style={{ width: draft.lShapeScale + "%", height: draft.lShapeScale + "%" }}
+                                />
+                              </div>
+                              <label className="text-xs text-zinc-400">
+                                Workout video size ({draft.lShapeScale}%)
+                                <input
+                                  type="range"
+                                  min={50}
+                                  max={90}
+                                  value={draft.lShapeScale}
+                                  onChange={(event) => patch({ lShapeScale: Number(event.target.value) })}
+                                  className="mt-1 w-full accent-lime-400"
+                                />
+                              </label>
+                            </div>
+                          );
+                        })()}
+
+                        {draft.lShapeAdId &&
+                          (!Number(draft.timers.restSeconds) || (Number(draft.timers.sets) || 1) < 2) && (
+                            <p className="text-[11px] text-amber-400">
+                              The L-shape ad only shows in the Rest phase. Set Rest seconds and at least 2 sets.
+                            </p>
+                          )}
+                      </div>
+
+                      <IdleTimeline
+                        items={draft.idleItems}
+                        ads={idleAds}
+                        gapSeconds={idleGap}
+                        idleScreenSeconds={draft.idleScreenSeconds}
+                        onChange={(idleItems) => patch({ idleItems })}
+                        onIdleScreenSecondsChange={(idleScreenSeconds) => patch({ idleScreenSeconds })}
+                      />
+
+                    </div>
+                  </Section>
+
+                  
+{draft.mode === "SCHEDULE" && (
                     <Section
                       title="Broadcast Exercises"
                       aside={`${draft.exercises.length} in pool`}

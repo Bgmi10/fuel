@@ -37,6 +37,7 @@ export const broadcastInclude = {
   branch: { select: { id: true, name: true } },
   schedule: { select: { id: true, dateKey: true, programId: true } },
   exercises: { orderBy: { sortOrder: "asc" } },
+  idleItems: { orderBy: { sortOrder: "asc" } },
   tvs: {
     include: {
       tvDevice: {
@@ -168,6 +169,22 @@ export function planExerciseFromRow(
 
 /** One plan per selected TV, built from that TV's exercise selection (grid order). */
 export function buildTvPlans(
+  broadcast: FullBroadcast,
+  now: number = Date.now(),
+  loop = false
+): Map<string, BroadcastPlan> {
+  const plans = buildTvPlansBase(broadcast, now, loop);
+
+  for (const plan of plans.values()) {
+    plan.lShape = broadcast.lShapeImageUrl
+      ? { imageUrl: broadcast.lShapeImageUrl, scalePercent: broadcast.lShapeScalePercent }
+      : null;
+  }
+
+  return plans;
+}
+
+function buildTvPlansBase(
   broadcast: FullBroadcast,
   now: number = Date.now(),
   loop = false
@@ -513,10 +530,158 @@ async function writeChildren(
   }
 }
 
+type IdleRow = {
+  sortOrder: number;
+  kind: "IMAGE" | "VIDEO" | "IDLE_SCREEN";
+  durationSeconds: number;
+  mediaUrl: string | null;
+  thumbnailUrl: string | null;
+  adId: string | null;
+};
+
+/**
+ * Resolves the L-shape ad and the idle playlist into snapshots, and rejects a playlist that
+ * is longer than the free time between the end of this session and the next one.
+ */
+async function prepareExtras(
+  input: BroadcastInput,
+  prepared: { exercises: ExerciseRow[]; tvRows: { tvDeviceId: string; orders: number[] }[] },
+  selfId?: string
+) {
+  let lShapeAdId: string | null = null;
+  let lShapeImageUrl: string | null = null;
+
+  if (input.lShapeAdId) {
+    const ad = await prisma.ad.findFirst({
+      where: { id: input.lShapeAdId, isActive: true, format: "L_SHAPE", kind: "IMAGE" },
+    });
+
+    if (!ad) {
+      throw new HttpError(400, "The selected L-shape ad is missing or hidden.");
+    }
+
+    lShapeAdId = ad.id;
+    lShapeImageUrl = ad.mediaUrl;
+  }
+
+  const adIds = [...new Set(input.idleItems.flatMap((item) => (item.adId ? [item.adId] : [])))];
+  const ads = adIds.length
+    ? await prisma.ad.findMany({ where: { id: { in: adIds }, isActive: true, format: "FULLSCREEN" } })
+    : [];
+  const adById = new Map(ads.map((ad) => [ad.id, ad]));
+
+  const idleItems: IdleRow[] = input.idleItems.map((item, sortOrder) => {
+    if (item.kind === "IDLE_SCREEN") {
+      return { sortOrder, kind: item.kind, durationSeconds: item.durationSeconds, mediaUrl: null, thumbnailUrl: null, adId: null };
+    }
+
+    const ad = item.adId ? adById.get(item.adId) : undefined;
+
+    if (!ad || ad.kind !== item.kind) {
+      throw new HttpError(400, "One or more idle screen ads are missing or hidden.");
+    }
+
+    return {
+      sortOrder,
+      kind: item.kind,
+      durationSeconds: item.kind === "VIDEO" ? ad.durationSeconds ?? item.durationSeconds : item.durationSeconds,
+      mediaUrl: ad.mediaUrl,
+      thumbnailUrl: ad.thumbnailUrl,
+      adId: ad.id,
+    };
+  });
+
+  const total = idleItems.reduce((sum, item) => sum + item.durationSeconds, 0);
+
+  if (idleItems.length > 0) {
+    const startMs = input.nextSessionStartsAt ? Date.parse(input.nextSessionStartsAt) : 0;
+    const lists = prepared.tvRows.length
+      ? prepared.tvRows.map((tv) => tv.orders)
+      : [prepared.exercises.map((e) => e.sortOrder)];
+
+    const lengthMs = Math.max(
+      0,
+      ...lists.map(
+        (orders) =>
+          buildPlan(
+            {
+              broadcastId: "new",
+              version: 1,
+              status: "LIVE",
+              mode: input.mode,
+              title: input.title,
+              subtitle: input.subtitle,
+              nextSessionStartsAt: null,
+              intensity: input.intensity,
+              loop: false,
+              timers: input,
+              exercises: orders.map((order) => planExerciseFromRow(prepared.exercises[order], String(order))),
+              run: { startedAt: 0, pausedAt: null, pausedTotalMs: 0 },
+            },
+            0
+          ).totalMs
+      )
+    );
+
+    // Sessions run on the hour: ads may only use the hour minus the workout.
+    const hourFree = 3600 - Math.floor(lengthMs / 1000);
+
+    if (total > hourFree) {
+      throw new HttpError(
+        400,
+        "The idle items add up to " + total + " s but only " + Math.max(0, hourFree) + " s are free this hour after the workout."
+      );
+    }
+
+    const next = !input.nextSessionStartsAt ? null : await prisma.workoutBroadcast.findFirst({ where: { ...(selfId ? { id: { not: selfId } } : {}),
+        dateKey: input.dateKey,
+        status: "SCHEDULED",
+        nextSessionStartsAt: { gt: new Date(startMs) },
+        tvs: { some: { tvDeviceId: { in: prepared.tvRows.map((tv) => tv.tvDeviceId) } } },
+      },
+      orderBy: { nextSessionStartsAt: "asc" },
+      select: { nextSessionStartsAt: true },
+    });
+
+    if (next?.nextSessionStartsAt) {
+      const gap = Math.floor((next.nextSessionStartsAt.getTime() - startMs - lengthMs) / 1000);
+
+      if (total > gap) {
+        throw new HttpError(
+          400,
+          "The idle items add up to " + total + " s but only " + Math.max(0, gap) + " s are free before the next session."
+        );
+      }
+    }
+  }
+
+  return {
+    lShapeAdId,
+    lShapeImageUrl,
+    lShapeScalePercent: input.lShapeScalePercent,
+    idleScreenSeconds: input.idleScreenSeconds,
+    idleItems,
+  };
+}
+
+async function writeExtras(tx: Db, id: string, extras: Awaited<ReturnType<typeof prepareExtras>>) {
+  const { idleItems, ...columns } = extras;
+
+  await tx.workoutBroadcast.update({ where: { id }, data: columns });
+  await tx.workoutBroadcastIdleItem.deleteMany({ where: { broadcastId: id } });
+
+  if (idleItems.length > 0) {
+    await tx.workoutBroadcastIdleItem.createMany({
+      data: idleItems.map((item) => ({ broadcastId: id, ...item })),
+    });
+  }
+}
+
 export async function createBroadcast(
   input: BroadcastInput
 ): Promise<FullBroadcast> {
   const prepared = await prepare(input);
+  const extras = await prepareExtras(input, prepared);
 
   const id = await prisma.$transaction(async (tx) => {
     const created = await tx.workoutBroadcast.create({
@@ -529,6 +694,7 @@ export async function createBroadcast(
     });
 
     await writeChildren(tx, created.id, prepared);
+    await writeExtras(tx, created.id, extras);
 
     return created.id;
   });
@@ -564,6 +730,7 @@ export async function updateBroadcast(
   }
 
   const prepared = await prepare(input);
+  const extras = await prepareExtras(input, prepared, id);
 
   await prisma.$transaction(async (tx) => {
     // Guard against a start that landed between the check and now.
@@ -581,6 +748,7 @@ export async function updateBroadcast(
     await tx.workoutBroadcastExercise.deleteMany({ where: { broadcastId: id } });
 
     await writeChildren(tx, id, prepared);
+    await writeExtras(tx, id, extras);
   });
 
   const saved = await loadBroadcast(id);

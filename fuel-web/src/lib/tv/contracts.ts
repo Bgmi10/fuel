@@ -133,6 +133,22 @@ export const broadcastTvInputSchema = z.object({
     .optional(),
 });
 
+export const idleItemInputSchema = z
+  .object({
+    kind: z.enum(["IMAGE", "VIDEO", "IDLE_SCREEN"]),
+    adId: idSchema.nullable().optional().transform((v) => v ?? null),
+    /** VIDEO: ignored, the ad's own length is used. */
+    durationSeconds: z.number().int().min(1).max(3600),
+  })
+  .superRefine((item, ctx) => {
+    if (item.kind !== "IDLE_SCREEN" && !item.adId) {
+      ctx.addIssue({ code: "custom", path: ["adId"], message: "Choose an ad for this item." });
+    }
+    if (item.kind !== "VIDEO" && item.durationSeconds < 3) {
+      ctx.addIssue({ code: "custom", path: ["durationSeconds"], message: "Each idle item must last at least 3 seconds." });
+    }
+  });
+
 export const broadcastInputSchema = z
   .object({
     branchId: idSchema,
@@ -150,6 +166,10 @@ export const broadcastInputSchema = z
     exercises: z.array(exerciseInputSchema).max(MAX_EXERCISES),
     sessions: sessionsSchema,
     tvs: z.array(broadcastTvInputSchema).max(50),
+    lShapeAdId: idSchema.nullable().optional().transform((v) => v ?? null),
+    lShapeScalePercent: z.number().int().min(50).max(90).default(75),
+    idleScreenSeconds: z.number().int().min(3).max(120).default(10),
+    idleItems: z.array(idleItemInputSchema).max(60).default([]),
   })
   .superRefine((value, ctx) => {
     const issue = (path: (string | number)[], message: string) =>

@@ -78,11 +78,28 @@ export interface TvUpcoming {
   timers: PlanTimers;
 }
 
+/** How long the TV shows "Workout completed". Keep equal to COMPLETED_SCREEN_MS in BroadcastScreen.kt. */
+const COMPLETED_SCREEN_MS = 10_000;
+
+/** The ad loop for the idle screen, taken from the broadcast that ended last today. */
+export interface TvIdle {
+  /** Server epoch ms when the first item starts. */
+  startsAt: number;
+  items: {
+    kind: "IMAGE" | "VIDEO" | "IDLE_SCREEN";
+    durationSeconds: number;
+    mediaUrl: string | null;
+    thumbnailUrl: string | null;
+  }[];
+}
+
 export interface TvState {
   serverNow: number;
   device: { id: string; name: string; branchId: string; branchName: string };
   /** Plan of the broadcast this TV should be showing right now, if any. */
   current: BroadcastPlan | null;
+  /** Ad loop for the idle screen; null => plain idle screen. */
+  idle: TvIdle | null;
   /** Today's broadcasts that have not started, soonest first. */
   upcoming: TvUpcoming[];
 }
@@ -90,7 +107,7 @@ export interface TvState {
 export async function getTvState(device: TvIdentity): Promise<TvState> {
   const now = Date.now();
 
-  const [branch, running, upcoming] = await Promise.all([
+  const [branch, running, upcoming, lastDone] = await Promise.all([
     prisma.branch.findUnique({
       where: { id: device.branchId },
       select: { name: true },
@@ -121,6 +138,16 @@ export async function getTvState(device: TvIdentity): Promise<TvState> {
         },
       },
     }),
+    prisma.workoutBroadcast.findFirst({
+      where: {
+        status: "COMPLETED",
+        dateKey: toDateKey(new Date(now)),
+        endedAt: { not: null },
+        tvs: { some: { tvDeviceId: device.id } },
+      },
+      orderBy: { endedAt: "desc" },
+      select: { endedAt: true, idleItems: { orderBy: { sortOrder: "asc" } } },
+    }),
   ]);
 
   let current: BroadcastPlan | null = null;
@@ -141,7 +168,21 @@ export async function getTvState(device: TvIdentity): Promise<TvState> {
     }
   }
 
-  const sorted = [...upcoming].sort(
+    // Only the broadcast that ended last decides the ads, and only while nothing is running.
+  const idle: TvIdle | null =
+    !running && lastDone?.endedAt && lastDone.idleItems.length > 0
+      ? {
+          startsAt: lastDone.endedAt.getTime() + COMPLETED_SCREEN_MS,
+          items: lastDone.idleItems.map((item) => ({
+            kind: item.kind,
+            durationSeconds: item.durationSeconds,
+            mediaUrl: item.mediaUrl,
+            thumbnailUrl: item.thumbnailUrl,
+          })),
+        }
+      : null;
+
+const sorted = [...upcoming].sort(
     (a, b) =>
       (a.nextSessionStartsAt?.getTime() ?? Infinity) -
         (b.nextSessionStartsAt?.getTime() ?? Infinity) ||
@@ -157,6 +198,7 @@ export async function getTvState(device: TvIdentity): Promise<TvState> {
       branchName: branch?.name ?? "",
     },
     current,
+    idle,
     upcoming: sorted.map((row) => ({
       broadcastId: row.id,
       title: row.title,
