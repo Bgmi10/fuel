@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["https://foundation-retrieval-dollars-drinks.trycloudflare.com", "https://proceeds-eagle-gravity-performance.trycloudflare.com" ,"https://mono-translated-closes-fixed.trycloudflare.com", "https://explicit-ready-breakfast-nirvana.trycloudflare.com", "https://puny-donuts-work.loca.lt", "https://puny-worlds-stare.loca.lt", "https://seven-guests-kick.loca.lt", "https://new-insects-dig.loca.lt"],
+  allowedDevOrigins: ["https://sofa-spas-myself-butler.trycloudflare.com", "https://proceeds-eagle-gravity-performance.trycloudflare.com" ,"https://mono-translated-closes-fixed.trycloudflare.com", "https://explicit-ready-breakfast-nirvana.trycloudflare.com", "https://puny-donuts-work.loca.lt", "https://puny-worlds-stare.loca.lt", "https://seven-guests-kick.loca.lt", "https://new-insects-dig.loca.lt"],
 
   images: {
     remotePatterns: [
