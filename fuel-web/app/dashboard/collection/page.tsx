@@ -29,6 +29,7 @@ type Collection = {
   id: string;
   receiptNumber: string | null;
   amount: number;
+  source?: string;
   paymentMode: string;
   paymentType: "INITIAL" | "BALANCE" | "TRANSFER";
   status: string;
@@ -564,12 +565,11 @@ export default function CollectionPage() {
         { wch: 22 }, // Collected by
         { wch: 20 }, // Branch
         { wch: 14 }, // Status
-        { wch: 18 },
         { wch: 24 }, // Transfer From
-{ wch: 24 }, // Transfer To
-{ wch: 18 }, // Transfer Base Fee
-{ wch: 16 }, // Transfer CGST
-{ wch: 16 }, // Transfer SGST
+        { wch: 24 }, // Transfer To
+        { wch: 18 }, // Transfer Base Fee
+        { wch: 16 }, // Transfer CGST
+        { wch: 16 }, // Transfer SGST
       ];
 
       const nameOf = (
@@ -1324,14 +1324,18 @@ export default function CollectionPage() {
                     {/* Action */}
                     <td className="px-4 py-4 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <Link
-                          href={`/api/receipt/${collection.id}`}
-                          target="_blank"
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:text-white"
-                          title="View receipt"
-                        >
-                          <Eye className="h-4 w-4" />
-                        </Link>
+                      {collection.source === "TRANSFER" ? (
+  <span className="text-xs text-zinc-600">-</span>
+) : (
+  <Link
+    href={`/api/receipt/${collection.id}`}
+    target="_blank"
+    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition hover:border-zinc-700 hover:text-white"
+    title="View receipt"
+  >
+    <Eye className="h-4 w-4" />
+  </Link>
+)}
                       </div>
                     </td>
                   </tr>

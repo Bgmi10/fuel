@@ -188,7 +188,7 @@ export function buildTvPlans(
     plan.lShape = legacy; // keeps the current TV app working for old broadcasts
     if (legacy) {
       plan.phases = plan.phases.map((phase) =>
-        phase.type === "REST" || phase.type === "REST_BETWEEN_CYCLE"
+        phase.type === "REST"
           ? { ...phase, lShape: legacy }
           : phase
       );

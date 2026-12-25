@@ -24,9 +24,6 @@ export function restSlots(t: RestTimers): RestSlot[] {
         slots.push({ cycle, set, seconds: t.restSeconds, label: `Rest after set ${set}` });
       }
     }
-    if (t.restBetweenCycleSeconds && cycle < cycles) {
-      slots.push({ cycle, set: 0, seconds: t.restBetweenCycleSeconds, label: `Rest after cycle ${cycle}` });
-    }
   }
 
   return slots;

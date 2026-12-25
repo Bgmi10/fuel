@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/prisma";
+import { getTransferRows, inRange, sumAmount } from "./transfer-collections";
 import { getUserFromRequest } from "@/app/utils/auth";
 
 const DEFAULT_LIMIT = 15;
@@ -199,6 +200,15 @@ export async function GET(request: NextRequest) {
       paidAtFilter = getPeriodRange(period);
     }
 
+
+    const transferRows = await getTransferRows({
+      branchId: appliedBranchId,
+      collectedBy, intent, paymentType, paymentMode,
+      serviceId, subCategoryId, packageId,
+      search, minAmount, maxAmount,
+    });
+    const listTransfers = transferRows.filter((r) => inRange(r.paidAt, paidAtFilter));
+
     const where: any = {
       AND: paidAtFilter ? [...baseAnd, { paidAt: paidAtFilter }] : baseAnd,
     };
@@ -235,7 +245,7 @@ export async function GET(request: NextRequest) {
 
     const [
       payments,
-      total,
+      paymentTotal,
       aggregate,
       todayAgg,
       monthAgg,
@@ -368,7 +378,7 @@ membershipTransfer: {
      * Flatten branch from payment.invoice.branch to payment.branch
      * so the client doesn't need to know the relation structure.
      */
-    const data = payments.map((payment) => {
+    const paymentRows = payments.map((payment) => {
       const { invoice } = payment;
       const transfer = invoice.membershipTransfer;
     
@@ -407,15 +417,25 @@ membershipTransfer: {
       };
     });
 
-    const totalPages = Math.ceil(total / limit);
+    const data = [...paymentRows, ...listTransfers]
+  .sort((a, b) => (b.paidAt ?? "").localeCompare(a.paidAt ?? ""))
+  .slice(skip, skip + limit);
 
-    const toStat = (agg: {
-      _sum: { amount: number | null };
-      _count: { _all: number };
-    }) => ({
-      count: agg._count._all,
-      amount: agg._sum.amount || 0,
-    });
+const total = paymentTotal + listTransfers.length;
+const totalPages = Math.ceil(total / limit);
+
+
+const toStat = (
+  agg: { _sum: { amount: number | null }; _count: { _all: number } },
+  range: { gte: Date; lt: Date }
+) => {
+  const rows = transferRows.filter((r) => inRange(r.paidAt, range));
+
+  return {
+    count: agg._count._all + rows.length,
+    amount: (agg._sum.amount || 0) + sumAmount(rows),
+  };
+};
 
     return NextResponse.json({
       data,
@@ -431,13 +451,13 @@ membershipTransfer: {
 
       summary: {
         totalCount: total,
-        totalAmount: aggregate._sum.amount ?? 0,
+        totalAmount: (aggregate._sum.amount ?? 0) + sumAmount(listTransfers),
       },
-
+      
       periodStats: {
-        today: toStat(todayAgg),
-        month: toStat(monthAgg),
-        year: toStat(yearAgg),
+        today: toStat(todayAgg, todayRange),
+        month: toStat(monthAgg, monthRange),
+        year: toStat(yearAgg, yearRange),
       },
 
       filters: {

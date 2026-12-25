@@ -414,9 +414,8 @@ export function withRestAds(
   return {
     ...plan,
     phases: plan.phases.map((phase) => {
-      if (phase.type !== "REST" && phase.type !== "REST_BETWEEN_CYCLE") return phase;
-      const set = phase.type === "REST" ? phase.set : 0;
-      const ad = ads.find((item) => item.cycle === phase.cycle && item.set === set);
+      if (phase.type !== "REST") return phase;
+      const ad = ads.find((item) => item.cycle === phase.cycle && item.set === phase.set);
       return ad ? { ...phase, lShape: { imageUrl: ad.imageUrl, scalePercent } } : phase;
     }),
   };
