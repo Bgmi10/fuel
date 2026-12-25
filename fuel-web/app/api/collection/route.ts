@@ -111,7 +111,6 @@ export async function GET(request: NextRequest) {
     const invoiceWhere: any = {};
 
     if (appliedBranchId) invoiceWhere.branchId = appliedBranchId;
-    if (collectedBy) invoiceWhere.salesRepId = collectedBy;
     if (intent) invoiceWhere.intent = intent;
     if (packageId) invoiceWhere.packageId = packageId;
     if (subCategoryId) invoiceWhere.subCategoryId = subCategoryId;
@@ -122,6 +121,13 @@ export async function GET(request: NextRequest) {
      * this, so they respond to the other filters but never to the
      * selected period.
      */
+
+    if (collectedBy) {
+      invoiceWhere.OR = [
+        { salesRepId: collectedBy },
+        { membershipTransfer: { is: { transferredById: collectedBy } } },
+      ];
+    }
     const baseAnd: any[] = [
       // Collection page only shows successfully paid collections.
       { status: {
@@ -137,6 +143,18 @@ export async function GET(request: NextRequest) {
     if (search) {
       baseAnd.push({
         OR: [
+          {
+            invoice: {
+              membershipTransfer: {
+                is: {
+                  OR: ["fromMember", "toMember"].flatMap((side) => [
+                    { [side]: { name: { contains: search, mode: "insensitive" } } },
+                    { [side]: { phone: { contains: search, mode: "insensitive" } } },
+                  ]),
+                },
+              },
+            },
+          },
           { member: { name: { contains: search, mode: "insensitive" } } },
           { member: { phone: { contains: search, mode: "insensitive" } } },
           { receiptNumber: { contains: search, mode: "insensitive" } },
@@ -258,6 +276,31 @@ export async function GET(request: NextRequest) {
               intent: true,
               totalTax: true,
 
+              finalAmount: true,
+cgstPercentage: true,
+sgstPercentage: true,
+cgstAmount: true,
+sgstAmount: true,
+
+membershipTransfer: {
+  select: {
+    id: true,
+    reason: true,
+    remainingDays: true,
+    feeSlabLabel: true,
+    baseTransferFee: true,
+    cgstPercentage: true,
+    sgstPercentage: true,
+    cgstAmount: true,
+    sgstAmount: true,
+    transferFee: true,
+    createdAt: true,
+    fromMember: { select: { id: true, name: true, phone: true } },
+    toMember: { select: { id: true, name: true, phone: true } },
+    transferredBy: { select: { id: true, name: true } },
+    subscription: { select: { serviceName: true, packageName: true } },
+  },
+},
               subCategory: {
                 select: { id: true, name: true },
               },
@@ -325,53 +368,44 @@ export async function GET(request: NextRequest) {
      * Flatten branch from payment.invoice.branch to payment.branch
      * so the client doesn't need to know the relation structure.
      */
-    const data = payments.map((payment) => ({
-      id: payment.id,
-      receiptNumber: payment.receiptNumber,
-      amount: payment.amount,
-      paymentMode: payment.paymentMode,
-      paymentType: payment.paymentType,
-      status: payment.status,
-
-      paidAt: payment.paidAt ? payment.paidAt.toISOString() : null,
-      createdAt: payment.createdAt.toISOString(),
-
-      member: {
-        id: payment.member.id,
-        name: payment.member.name,
-        phone: payment.member.phone,
-      },
-
-      invoice: {
-        id: payment.invoice.id,
-        invoiceNumber: payment.invoice.invoiceNumber,
-        serviceName: payment.invoice.serviceName,
-        packageName: payment.invoice.packageName,
-        intent: payment.invoice.intent,
-        totalTax: payment.invoice.totalTax,
-
-        subCategory: payment.invoice.subCategory
-          ? {
-              id: payment.invoice.subCategory.id,
-              name: payment.invoice.subCategory.name,
-            }
+    const data = payments.map((payment) => {
+      const { invoice } = payment;
+      const transfer = invoice.membershipTransfer;
+    
+      return {
+        id: payment.id,
+        receiptNumber: payment.receiptNumber,
+        amount: payment.amount,
+        paymentMode: payment.paymentMode,
+        paymentType: payment.paymentType,
+        status: payment.status,
+        paidAt: payment.paidAt ? payment.paidAt.toISOString() : null,
+        createdAt: payment.createdAt.toISOString(),
+        member: payment.member,
+    
+        invoice: {
+          id: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          serviceName: invoice.serviceName,
+          packageName: invoice.packageName,
+          intent: invoice.intent,
+          totalTax: invoice.totalTax,
+          finalAmount: invoice.finalAmount,
+          cgstPercentage: invoice.cgstPercentage,
+          sgstPercentage: invoice.sgstPercentage,
+          cgstAmount: invoice.cgstAmount,
+          sgstAmount: invoice.sgstAmount,
+          subCategory: invoice.subCategory,
+          salesRep: invoice.salesRep ?? transfer?.transferredBy ?? null,
+        },
+    
+        branch: invoice.branch,
+    
+        transferBill: transfer
+          ? { ...transfer, createdAt: transfer.createdAt.toISOString() }
           : null,
-
-        salesRep: payment.invoice.salesRep
-          ? {
-              id: payment.invoice.salesRep.id,
-              name: payment.invoice.salesRep.name,
-            }
-          : null,
-      },
-
-      branch: payment.invoice.branch
-        ? {
-            id: payment.invoice.branch.id,
-            name: payment.invoice.branch.name,
-          }
-        : null,
-    }));
+      };
+    });
 
     const totalPages = Math.ceil(total / limit);
 

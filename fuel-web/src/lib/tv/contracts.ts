@@ -168,6 +168,13 @@ export const broadcastInputSchema = z
     tvs: z.array(broadcastTvInputSchema).max(50),
     lShapeAdId: idSchema.nullable().optional().transform((v) => v ?? null),
     lShapeScalePercent: z.number().int().min(50).max(90).default(75),
+    restAds: z
+    .array(z.object({
+      cycle: z.number().int().min(1),
+      set: z.number().int().min(0),
+      adId: z.string().min(1),
+    }))
+    .default([]),
     idleScreenSeconds: z.number().int().min(3).max(120).default(10),
     idleItems: z.array(idleItemInputSchema).max(60).default([]),
   })

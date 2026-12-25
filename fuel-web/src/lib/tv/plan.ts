@@ -72,6 +72,8 @@ export interface PlanPhase {
   type: PhaseType;
   startMs: number;
   durationMs: number;
+    /** L-shape ad for this rest. Absent => no ad. */
+    lShape?: { imageUrl: string; scalePercent: number } | null;
   /** Always null now: all exercises share the timeline. Kept for JSON compatibility. */
   exerciseIndex: number | null;
   /** 1-based, null for phases outside the set/cycle loop */
@@ -398,5 +400,24 @@ export function runStateFromRow(row: {
     startedAt: row.startedAt ? row.startedAt.getTime() : null,
     pausedAt: row.pausedAt ? row.pausedAt.getTime() : null,
     pausedTotalMs: row.pausedTotalMs,
+  };
+}
+
+export type RestImage = { cycle: number; set: number; imageUrl: string };
+
+/** Puts each chosen ad on its rest phase. set 0 = rest after the cycle. */
+export function withRestAds(
+  plan: BroadcastPlan,
+  ads: RestImage[],
+  scalePercent: number
+): BroadcastPlan {
+  return {
+    ...plan,
+    phases: plan.phases.map((phase) => {
+      if (phase.type !== "REST" && phase.type !== "REST_BETWEEN_CYCLE") return phase;
+      const set = phase.type === "REST" ? phase.set : 0;
+      const ad = ads.find((item) => item.cycle === phase.cycle && item.set === set);
+      return ad ? { ...phase, lShape: { imageUrl: ad.imageUrl, scalePercent } } : phase;
+    }),
   };
 }

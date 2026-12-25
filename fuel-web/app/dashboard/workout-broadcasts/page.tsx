@@ -35,6 +35,8 @@ import { IdleTimeline, type AdOption, type DraftIdleItem } from "@/src/component
 import { SessionTimings, loadSavedSessions, saveSessions } from "@/src/components/tv/session-timings";
 import { sessionsProblem, type Session } from "@/src/lib/tv/sessions";
 import { PlanError, buildPlan, type PlanExercise } from "@/src/lib/tv/plan";
+import { RestAds } from "@/src/components/tv/rest-ads";
+import { activeRestAds, restSlots, type RestAd } from "@/src/lib/tv/rest-slots";
 
 // ------------------------------------------------------------------
 // Types
@@ -150,8 +152,9 @@ interface Broadcast extends Timers {
   intensity: Intensity | null;
   nextSessionStartsAt: string | null;
     sessions: Session[] | null;
-  lShapeAdId: string | null;
+    lShapeAdId: null  | string;
   lShapeScalePercent: number;
+  restAds: RestAd[] | null;
   idleScreenSeconds: number;
   idleItems: {
     id: string;
@@ -187,8 +190,9 @@ interface Draft {
   intensity: Intensity | "";
   timers: TimerForm;
   /** Auto-start time (IST, datetime-local value). Empty = manual start only. */
+  
   nextSession: string;
-  lShapeAdId: string;
+  restAds: [];
   lShapeScale: number;
   idleScreenSeconds: number;
   idleItems: DraftIdleItem[];
@@ -362,7 +366,7 @@ function blankDraft(dateKey: string): Draft {
     timers: emptyTimers(),
     nextSession: "",
     sessions: [],
-        lShapeAdId: "",
+    restAds: [],
     lShapeScale: 75,
     idleScreenSeconds: 10,
     idleItems: [],
@@ -391,7 +395,7 @@ function draftFromBroadcast(broadcast: Broadcast): Draft {
 
   for (const tv of broadcast.tvs) {
     tvSelections[tv.tvDeviceId] =
-      tv.exercises.length > 0
+      tv.exercises.length > 0 
         ? tv.exercises
             .slice()
             .sort((a, b) => a.sortOrder - b.sortOrder)
@@ -409,8 +413,13 @@ function draftFromBroadcast(broadcast: Broadcast): Draft {
     description: broadcast.description ?? "",
     intensity: broadcast.intensity ?? "",
     timers: timersToForm(broadcast),
-    nextSession: toLocalInput(broadcast.nextSessionStartsAt),
-    lShapeAdId: broadcast.lShapeAdId ?? "",
+    nextSession: toLocalInput(broadcast.nextSessionStartsAt), 
+                          //@ts-ignore
+    restAds:
+      broadcast.restAds?.map(({ cycle, set, adId }) => ({ cycle, set, adId })) ??
+      (broadcast.lShapeAdId
+        ? restSlots(broadcast).map(({ cycle, set }) => ({ cycle, set, adId: broadcast.lShapeAdId! }))
+        : []),
     lShapeScale: broadcast.lShapeScalePercent ?? 75,
     idleScreenSeconds: broadcast.idleScreenSeconds ?? 10,
     idleItems: (broadcast.idleItems ?? [])
@@ -1055,7 +1064,8 @@ const selectedTvIds = Object.keys(draft.tvSelections);
       ...parsed.values,
       sessions: draft.sessions.length ? draft.sessions : null,
       nextSessionStartsAt: draft.sessions.length ? null : fromLocalInput(draft.nextSession),
-      lShapeAdId: draft.lShapeAdId || null,
+      lShapeAdId: null,
+      restAds: activeRestAds(draft.restAds, parsed.values),
       lShapeScalePercent: draft.lShapeScale,
       idleScreenSeconds: draft.idleScreenSeconds,
       idleItems: draft.idleItems.map((item) => ({
@@ -1746,61 +1756,16 @@ The broadcast starts on its own at this exact time. Leave it empty
 
                   <Section title="Rest and idle screen ads">
                     <div className="space-y-7">
-                      <div className="space-y-3">
-                        <Field label="L-shape ad (shown during the Rest phase)">
-                          <select
-                            value={draft.lShapeAdId}
-                            onChange={(event) => patch({ lShapeAdId: event.target.value })}
-                            className={inputClass}
-                          >
-                            <option value="">None</option>
-                            {lShapeAds.map((ad) => (
-                              <option key={ad.id} value={ad.id}>
-                                {ad.name}
-                              </option>
-                            ))}
-                          </select>
-                        </Field>
-
-                        {(() => {
-                          const ad = lShapeAds.find((item) => item.id === draft.lShapeAdId);
-
-                          if (!ad) {
-                            return null;
-                          }
-
-                          return (
-                            <div className="grid items-center gap-3 sm:grid-cols-[minmax(0,320px)_1fr]">
-                              <div className="relative aspect-video overflow-hidden rounded-lg border border-zinc-800 bg-black">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img src={ad.mediaUrl} alt="" className="h-full w-full object-contain" />
-                                <div
-                                  className="pointer-events-none absolute right-0 top-0 border border-dashed border-lime-400 bg-lime-400/10"
-                                  style={{ width: draft.lShapeScale + "%", height: draft.lShapeScale + "%" }}
-                                />
-                              </div>
-                              <label className="text-xs text-zinc-400">
-                                Workout video size ({draft.lShapeScale}%)
-                                <input
-                                  type="range"
-                                  min={50}
-                                  max={90}
-                                  value={draft.lShapeScale}
-                                  onChange={(event) => patch({ lShapeScale: Number(event.target.value) })}
-                                  className="mt-1 w-full accent-lime-400"
-                                />
-                              </label>
-                            </div>
-                          );
-                        })()}
-
-                        {draft.lShapeAdId &&
-                          (!Number(draft.timers.restSeconds) || (Number(draft.timers.sets) || 1) < 2) && (
-                            <p className="text-[11px] text-amber-400">
-                              The L-shape ad only shows in the Rest phase. Set Rest seconds and at least 2 sets.
-                            </p>
-                          )}
-                      </div>
+                    <RestAds
+                        timers={draft.timers}
+                        ads={lShapeAds}
+                        value={draft.restAds}
+                        onChange={(restAds) => patch({ 
+                          //@ts-ignore
+                          restAds })}
+                        scale={draft.lShapeScale}
+                        onScaleChange={(lShapeScale) => patch({ lShapeScale })}
+                      />
 
                       <IdleTimeline
                         items={draft.idleItems}

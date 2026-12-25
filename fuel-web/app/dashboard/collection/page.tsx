@@ -34,7 +34,19 @@ type Collection = {
   status: string;
   paidAt: string | null;
   createdAt: string;
-
+  transferBill: {
+    id: string;
+    reason: string | null;
+    remainingDays: number | null;
+    feeSlabLabel: string | null;
+    baseTransferFee: number;
+    cgstAmount: number | null;
+    sgstAmount: number | null;
+    transferFee: number;
+    createdAt: string;
+    fromMember: { id: string; name: string; phone: string };
+    toMember: { id: string; name: string; phone: string };
+  } | null;
   member: {
     id: string;
     name: string;
@@ -521,6 +533,17 @@ export default function CollectionPage() {
         "Collected By": collection.invoice.salesRep?.name || "-",
         Branch: collection.branch?.name || "-",
         Status: collection.status,
+        "Transfer From": collection.transferBill?.fromMember.name || "-",
+"Transfer To": collection.transferBill?.toMember.name || "-",
+"Transfer Base Fee": collection.transferBill
+  ? collection.transferBill.baseTransferFee / 100
+  : "-",
+"Transfer CGST": collection.transferBill
+  ? (collection.transferBill.cgstAmount ?? 0) / 100
+  : "-",
+"Transfer SGST": collection.transferBill
+  ? (collection.transferBill.sgstAmount ?? 0) / 100
+  : "-",
       }));
 
       const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -541,6 +564,12 @@ export default function CollectionPage() {
         { wch: 22 }, // Collected by
         { wch: 20 }, // Branch
         { wch: 14 }, // Status
+        { wch: 18 },
+        { wch: 24 }, // Transfer From
+{ wch: 24 }, // Transfer To
+{ wch: 18 }, // Transfer Base Fee
+{ wch: 16 }, // Transfer CGST
+{ wch: 16 }, // Transfer SGST
       ];
 
       const nameOf = (
@@ -583,8 +612,9 @@ export default function CollectionPage() {
         {
           Filter: "Total Collection",
           Value:
-            recordsToExport.reduce((total, item) => total + item.amount, 0) /
-            100,
+            recordsToExport
+              .filter((item) => item.status === "PAID")
+              .reduce((total, item) => total + item.amount, 0) / 100,
         },
       ];
 
@@ -1229,6 +1259,7 @@ export default function CollectionPage() {
 
                     {/* Membership */}
                     <td className="px-4 py-4">
+                    
                       <p className="text-sm text-zinc-200">
                         {collection.invoice.packageName || "-"}
                       </p>
@@ -1237,6 +1268,24 @@ export default function CollectionPage() {
                         {intentLabels[collection.invoice.intent] ||
                           collection.invoice.intent}
                       </p>
+
+                      {collection.transferBill && (
+  <div className="mt-1 text-xs text-zinc-400">
+    <p>
+      {collection.transferBill.fromMember.name} →{" "}
+      {collection.transferBill.toMember.name}
+    </p>
+    <p>
+      Fee {formatCurrency(collection.transferBill.baseTransferFee)} + GST{" "}
+      {formatCurrency(
+        (collection.transferBill.cgstAmount ?? 0) +
+          (collection.transferBill.sgstAmount ?? 0)
+      )}{" "}
+      = {formatCurrency(collection.transferBill.transferFee)}
+    </p>
+  </div>
+)}
+
                     </td>
 
                     {/* Branch */}

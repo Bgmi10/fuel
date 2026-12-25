@@ -28,7 +28,9 @@ import {
   buildPlan,
   elapsedMs,
   PlanError,
+  RestImage,
   runStateFromRow,
+  withRestAds,
   type BroadcastPlan,
   type PlanExercise,
 } from "./plan";
@@ -174,11 +176,25 @@ export function buildTvPlans(
   loop = false
 ): Map<string, BroadcastPlan> {
   const plans = buildTvPlansBase(broadcast, now, loop);
-
-  for (const plan of plans.values()) {
-    plan.lShape = broadcast.lShapeImageUrl
-      ? { imageUrl: broadcast.lShapeImageUrl, scalePercent: broadcast.lShapeScalePercent }
+  const saved = broadcast.restAds as unknown as RestImage[] | null;
+  const scalePercent = broadcast.lShapeScalePercent;
+  // Broadcasts saved before this change: one image on every rest.
+  const legacy =
+    !saved && broadcast.lShapeImageUrl
+      ? { imageUrl: broadcast.lShapeImageUrl, scalePercent }
       : null;
+
+  for (const [tvId, plan] of plans) {
+    plan.lShape = legacy; // keeps the current TV app working for old broadcasts
+    if (legacy) {
+      plan.phases = plan.phases.map((phase) =>
+        phase.type === "REST" || phase.type === "REST_BETWEEN_CYCLE"
+          ? { ...phase, lShape: legacy }
+          : phase
+      );
+    } else {
+      plans.set(tvId, withRestAds(plan, saved ?? [], scalePercent));
+    }
   }
 
   return plans;
@@ -565,6 +581,23 @@ async function prepareExtras(
   }
 
   const adIds = [...new Set(input.idleItems.flatMap((item) => (item.adId ? [item.adId] : [])))];
+
+  const restIds = [...new Set(input.restAds.map((item) => item.adId))];
+  const restImages = restIds.length
+    ? await prisma.ad.findMany({
+        where: { id: { in: restIds }, isActive: true, format: "L_SHAPE", kind: "IMAGE" },
+      })
+    : [];
+  const imageById = new Map(restImages.map((ad) => [ad.id, ad.mediaUrl]));
+
+  const restAds = input.restAds.map((item) => {
+    const imageUrl = imageById.get(item.adId);
+    if (!imageUrl) {
+      throw new HttpError(400, "One or more L-shape ads are missing or hidden.");
+    }
+    return { ...item, imageUrl };
+  });
+
   const ads = adIds.length
     ? await prisma.ad.findMany({ where: { id: { in: adIds }, isActive: true, format: "FULLSCREEN" } })
     : [];
@@ -588,6 +621,7 @@ async function prepareExtras(
       mediaUrl: ad.mediaUrl,
       thumbnailUrl: ad.thumbnailUrl,
       adId: ad.id,
+      
     };
   });
 
@@ -659,6 +693,7 @@ async function prepareExtras(
     lShapeAdId,
     lShapeImageUrl,
     lShapeScalePercent: input.lShapeScalePercent,
+    restAds: restAds.length ? restAds : Prisma.DbNull,
     idleScreenSeconds: input.idleScreenSeconds,
     idleItems,
   };

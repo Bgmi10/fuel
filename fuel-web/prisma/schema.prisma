@@ -300,7 +300,7 @@ model WorkoutBroadcast {
   lShapeAdId         String?
   lShapeImageUrl     String?  // snapshot: the TV never reads the Ad table
   lShapeScalePercent Int      @default(75) // size of the workout video (% of the screen), top-right
-
+  restAds Json? // snapshot: [{ cycle, set, adId, imageUrl }], set 0 = rest after the cycle
   // ---- idle screen ----
   idleScreenSeconds  Int      @default(10) // default length of the next-session card between ads
 

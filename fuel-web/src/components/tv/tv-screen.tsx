@@ -184,6 +184,10 @@ export function TvScreen({
   const lap = active ? position.lap : 0;
   const paused = position?.state === "PAUSED";
 
+  const ad = phase?.lShape ?? null;
+  const adSize = ad ? `${ad.scalePercent}%` : "100%";
+  const screenBox = { top: 0, right: 0, width: adSize, height: adSize };
+
   const exercises = plan?.exercises ?? [];
   const count = exercises.length;
   const cols = gridColumns(count, size.w, size.h);
@@ -205,6 +209,11 @@ export function TvScreen({
       className="relative aspect-video w-full overflow-hidden rounded-xl border border-zinc-800 bg-black"
       style={{ containerType: "inline-size" }}
     >
+            {ad && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={ad.imageUrl} alt="" className="absolute inset-0 h-full w-full object-contain" />
+      )}
+      
       <div
         ref={areaRef}
         className="absolute inset-0 grid"
