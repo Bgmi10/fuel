@@ -125,22 +125,22 @@ const navSections: NavSection[] = [
         icon: MonitorPlay
       },
       {
-        label: "Workout Videos",
+        label: "Library",
         href: "/dashboard/workout-videos",
         icon: Video,
       },
       {
-        label: "Workout Programs",
+        label: "Programs",
         href: "/dashboard/workout-programs",
         icon: ListChecks,
       },
       {
-        label: "Workout Broadcasts",
+        label: "Telecast",
         href: "/dashboard/workout-broadcasts",
         icon: ListChecks,
       },
       {
-        label: "Broadcast Schedule",
+        label: "Schedule",
         href: "/dashboard/workout-schedules",
         icon: CalendarClock,
       },

@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 
 import { prisma } from "@/prisma";
-import { programPatchSchema } from "@/src/lib/tv/contracts-library";
 import { HttpError } from "@/src/lib/tv/errors";
+import { pickTimers, programPatchSchema } from "@/src/lib/tv/contracts-library";
 import { handleError, ok, readBody, type IdParams } from "@/src/lib/tv/http";
 import { assertActiveVideoIds } from "@/src/lib/tv/library-service";
 
@@ -44,6 +44,8 @@ export async function PATCH(req: NextRequest, { params }: IdParams) {
           ...(input.description !== undefined
             ? { description: input.description || null }
             : {}),
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+            ...pickTimers(input),
           ...(input.intensity !== undefined ? { intensity: input.intensity } : {}),
           ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
         },

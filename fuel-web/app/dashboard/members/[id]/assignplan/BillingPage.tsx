@@ -285,6 +285,14 @@ useEffect(() => {
   const [couponError, setCouponError] =
     useState("");
 
+  // A discount typed in by staff. It counts as part of the coupon discount.
+  const [customDiscount, setCustomDiscount] =
+    useState<{ type: "FLAT" | "PERCENT"; value: number } | null>(null);
+  const [customType, setCustomType] =
+    useState<"FLAT" | "PERCENT">("FLAT");
+  const [customValue, setCustomValue] =
+    useState("");
+
   /*
    * ============================================================
    * FETCH SETTINGS + COUPONS
@@ -463,6 +471,8 @@ useEffect(() => {
   useEffect(() => {
     setAppliedCoupons([]);
     setCouponError("");
+    setCustomDiscount(null);
+    setCustomValue("");
   }, [selectedPackage]);
 
   /*
@@ -527,7 +537,7 @@ useEffect(() => {
    * ============================================================
    */
 
-  const discount = useMemo(() => {
+  const couponOnlyDiscount = useMemo(() => {
     if (!appliedCoupons.length) {
       return 0;
     }
@@ -571,6 +581,60 @@ useEffect(() => {
     appliedCoupons,
     packageAmount,
   ]);
+
+  // Amounts are in paise; a flat discount is typed in rupees.
+  // Like a second coupon, a percentage applies to what is left after coupons.
+  const toDiscountPaise = (
+    type: "FLAT" | "PERCENT",
+    value: number
+  ) =>
+    type === "PERCENT"
+      ? Math.round(
+          (packageAmount - couponOnlyDiscount) *
+            (value / 100)
+        )
+      : Math.round(value * 100);
+
+  const maxCustomDiscount = Math.max(
+    packageAmount -
+      couponOnlyDiscount -
+      referralDiscount,
+    0
+  );
+
+  const customDiscountAmount = customDiscount
+    ? Math.min(
+        toDiscountPaise(customDiscount.type, customDiscount.value),
+        maxCustomDiscount
+      )
+    : 0;
+
+  // Sent to the API as discountAmount
+  const discount =
+    couponOnlyDiscount + customDiscountAmount;
+
+  const applyCustomDiscount = () => {
+    const value = Number(customValue);
+
+    if (!(value > 0)) {
+      setCouponError("Enter a discount greater than 0");
+      return;
+    }
+
+    if (customType === "PERCENT" && value > 100) {
+      setCouponError("Discount cannot be more than 100%");
+      return;
+    }
+
+    if (toDiscountPaise(customType, value) > maxCustomDiscount) {
+      setCouponError("Discount cannot be more than the amount payable");
+      return;
+    }
+
+    setCustomDiscount({ type: customType, value });
+    setCustomValue("");
+    setCouponError("");
+  };
 
   /*
    * ============================================================
@@ -1422,8 +1486,58 @@ useEffect(() => {
                   </p>
                 )}
 
-                {appliedCoupons.length >
-                  0 && (
+                {/* CUSTOM DISCOUNT */}
+
+                {selectedPackage && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      aria-label="Switch between rupees and percent"
+                      onClick={() => {
+                        setCustomType((prev) =>
+                          prev === "FLAT" ? "PERCENT" : "FLAT"
+                        );
+                        // 500 rupees must not turn into 500%
+                        setCustomValue("");
+                      }}
+                      className="h-12 min-w-[56px] rounded-2xl bg-neutral-800 border border-neutral-700 font-semibold"
+                    >
+                      {customType === "FLAT" ? "₹" : "%"}
+                    </button>
+
+                    <input
+                      type="number"
+                      min={0}
+                      aria-label="Discount"
+                      value={customValue}
+                      onChange={(e) => setCustomValue(e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          applyCustomDiscount();
+                        }
+                      }}
+                      placeholder={
+                        customType === "FLAT"
+                          ? "Enter discount in ₹"
+                          : "Enter discount in %"
+                      }
+                      className="min-w-0 flex-1 h-12 rounded-2xl bg-neutral-950 border border-neutral-800 px-4 text-white outline-none focus:border-lime-400"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={applyCustomDiscount}
+                      disabled={!customValue}
+                      className="h-12 px-5 rounded-2xl bg-lime-400 text-black font-semibold disabled:opacity-50"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+
+                {(appliedCoupons.length > 0 || customDiscount) && (
                   <div className="mt-4">
 
                     <p className="text-sm text-neutral-400 mb-2">
@@ -1472,6 +1586,30 @@ useEffect(() => {
                             </button>
                           </div>
                         )
+                      )}
+
+                      {customDiscount && (
+                        <div className="flex items-center justify-between rounded-xl border border-lime-400/20 bg-lime-400/10 p-3">
+                          <div>
+                            <p className="text-lime-300 font-semibold">
+                              CUSTOM DISCOUNT
+                            </p>
+                            <p className="text-xs text-neutral-400 mt-1">
+                              {customDiscount.type === "PERCENT"
+                                ? `${customDiscount.value}% off`
+                                : `₹${formatCurrency(customDiscountAmount)} off`}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            aria-label="Remove custom discount"
+                            onClick={() => setCustomDiscount(null)}
+                            className="text-red-400 hover:text-red-300"
+                          >
+                            ✕
+                          </button>
+                        </div>
                       )}
 
                     </div>

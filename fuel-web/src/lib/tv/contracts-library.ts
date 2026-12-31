@@ -15,6 +15,53 @@ const nullableText = (max: number) =>
     .transform((value) => (value ? value : null));
 
 // ---------------- Videos ----------------
+const seconds = z.number().int().min(0).max(6 * 60 * 60).nullable().optional();
+const count = z.number().int().min(1).max(99).nullable().optional();
+
+const programTimerShape = {
+  demonstrationSeconds: seconds,
+  warmupSeconds: seconds,
+  prepareSeconds: seconds,
+  workSeconds: seconds,
+  restSeconds: seconds,
+  sets: count,
+  cycles: count,
+  restBetweenCycleSeconds: seconds,
+  coolDownSeconds: seconds,
+};
+
+type ProgramTimers = { [K in keyof typeof programTimerShape]?: number | null };
+
+/** Only the timer fields. Prisma skips undefined and clears on null. */
+export function pickTimers(input: ProgramTimers) {
+  return Object.fromEntries(
+    Object.keys(programTimerShape).map((key) => [key, input[key as keyof ProgramTimers]])
+  ) as ProgramTimers;
+}
+
+
+export const programCreateSchema = z.object({
+  name: z.string().trim().min(1, "Enter a program title.").max(120),
+  subtitle: nullableText(160),
+  description: nullableText(1000),
+  intensity: intensitySchema.nullable().optional().transform((v) => v ?? null),
+  videoIds: z.array(idSchema).min(1, "Select at least one exercise.").max(100),
+  ...programTimerShape,
+});
+
+export const programPatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    subtitle: z.string().trim().max(160).nullable().optional(),
+    description: z.string().trim().max(1000).nullable().optional(),
+    intensity: intensitySchema.nullable().optional(),
+    isActive: z.boolean().optional(),
+    videoIds: z.array(idSchema).min(1).max(100).optional(),
+    ...programTimerShape,
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Nothing to update.",
+  });
 
 export const videoCreateSchema = z.object({
   name: z.string().trim().min(1, "Enter a workout name.").max(120),
@@ -40,28 +87,6 @@ export const videoQuerySchema = z.object({
 });
 
 // ---------------- Programs ----------------
-
-export const programCreateSchema = z.object({
-  name: z.string().trim().min(1, "Enter a program title.").max(120),
-  subtitle: nullableText(160),
-  description: nullableText(1000),
-  intensity: intensitySchema.nullable().optional().transform((v) => v ?? null),
-  videoIds: z.array(idSchema).min(1, "Select at least one exercise.").max(100),
-});
-
-export const programPatchSchema = z
-  .object({
-    name: z.string().trim().min(1).max(120).optional(),
-    subtitle: z.string().trim().max(160).nullable().optional(),
-    description: z.string().trim().max(1000).nullable().optional(),
-    intensity: intensitySchema.nullable().optional(),
-    isActive: z.boolean().optional(),
-    videoIds: z.array(idSchema).min(1).max(100).optional(),
-  })
-  .refine((value) => Object.keys(value).length > 0, {
-    message: "Nothing to update.",
-  });
-
 // ---------------- TVs ----------------
 
 export const tvPairSchema = z.object({

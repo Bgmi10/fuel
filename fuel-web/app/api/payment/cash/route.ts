@@ -848,7 +848,7 @@ if (
             ),
 
           invoiceTotal:
-            totalAmount.toFixed(2),
+            Number(totalAmount).toFixed(2),
 
           packageAmount:
             paiseToRupees(

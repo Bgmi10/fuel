@@ -183,7 +183,6 @@ enum WorkoutIntensity {
 // ------------------------------------------------------------
 // 2. PROGRAMS (centralised)
 // ------------------------------------------------------------
-
 model WorkoutProgram {
   id String @id @default(cuid())
 
@@ -191,6 +190,17 @@ model WorkoutProgram {
   subtitle    String?
   description String?
   intensity   WorkoutIntensity?
+
+  // Timer settings (seconds unless noted)
+  demonstrationSeconds    Int?
+  warmupSeconds           Int?
+  prepareSeconds          Int?
+  workSeconds             Int?
+  restSeconds             Int?
+  sets                    Int?
+  cycles                  Int?
+  restBetweenCycleSeconds Int?
+  coolDownSeconds         Int?
 
   isActive Boolean @default(true)
 
@@ -200,6 +210,7 @@ model WorkoutProgram {
   items     WorkoutProgramItem[]
   schedules WorkoutSchedule[]
 }
+
 
 model WorkoutProgramItem {
   id String @id @default(cuid())

@@ -30,6 +30,57 @@ import {
 
 type Intensity = "LOW" | "MEDIUM" | "HIGH";
 
+/** Timer settings stored on the program. Schedules copy these. */
+const TIMER_FIELDS = [
+  { key: "demonstrationSeconds", label: "Demonstration (sec)", min: 0, max: 21600 },
+  { key: "warmupSeconds", label: "Warm-up (sec)", min: 0, max: 21600 },
+  { key: "prepareSeconds", label: "Prepare (sec)", min: 0, max: 21600 },
+  { key: "workSeconds", label: "Work (sec)", min: 0, max: 21600 },
+  { key: "restSeconds", label: "Rest (sec)", min: 0, max: 21600 },
+  { key: "sets", label: "Sets", min: 1, max: 99 },
+  { key: "cycles", label: "Cycles", min: 1, max: 99 },
+  { key: "restBetweenCycleSeconds", label: "Rest Between Cycle (sec)", min: 0, max: 21600 },
+  { key: "coolDownSeconds", label: "Cool Down (sec)", min: 0, max: 21600 },
+] as const;
+
+type TimerKey = (typeof TIMER_FIELDS)[number]["key"];
+
+/** Form inputs hold strings; "" means not set. */
+const toTimerDraft = (source?: Record<TimerKey, number | null>) =>
+  Object.fromEntries(
+    TIMER_FIELDS.map(({ key }) => [key, source?.[key]?.toString() ?? ""])
+  ) as Record<TimerKey, string>;
+
+/** Titles this browser has saved before, newest first. */
+const TITLE_HISTORY_KEY = "workout-program-title-history";
+const TITLE_HISTORY_LIMIT = 20;
+
+function loadTitleHistory(): string[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(TITLE_HISTORY_KEY) ?? "[]");
+    return Array.isArray(stored)
+      ? stored.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeTitleHistory(titles: string[]) {
+  try {
+    localStorage.setItem(TITLE_HISTORY_KEY, JSON.stringify(titles));
+  } catch {
+    // Storage can be blocked or full. History is only a convenience.
+  }
+}
+
+/** Puts the title at the top, without duplicates. */
+const withTitle = (titles: string[], title: string) =>
+  [title, ...titles.filter((item) => item.toLowerCase() !== title.toLowerCase())].slice(
+    0,
+    TITLE_HISTORY_LIMIT
+  );
+
 interface LibraryVideo {
   id: string;
   name: string;
@@ -38,7 +89,7 @@ interface LibraryVideo {
   isActive: boolean;
 }
 
-interface Program {
+interface Program extends Record<TimerKey, number | null> {
   id: string;
   name: string;
   subtitle: string | null;
@@ -56,6 +107,7 @@ interface Draft {
   description: string;
   intensity: Intensity | "";
   videoIds: string[];
+  timers: Record<TimerKey, string>;
 }
 
 const blankDraft = (): Draft => ({
@@ -65,6 +117,7 @@ const blankDraft = (): Draft => ({
   description: "",
   intensity: "",
   videoIds: [],
+  timers: toTimerDraft(),
 });
 
 const INTENSITY_STYLE: Record<Intensity, string> = {
@@ -88,6 +141,12 @@ export default function WorkoutProgramsPage() {
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState("");
   const [videoSearch, setVideoSearch] = useState("");
+  const [titleHistory, setTitleHistory] = useState<string[]>([]);
+
+  function updateTitleHistory(titles: string[]) {
+    setTitleHistory(titles);
+    storeTitleHistory(titles);
+  }
 
   const load = useCallback(async () => {
     try {
@@ -146,6 +205,7 @@ export default function WorkoutProgramsPage() {
   function openEditor(program: Program | null) {
     setModalError("");
     setVideoSearch("");
+    setTitleHistory(loadTitleHistory());
     setDraft(
       program
         ? {
@@ -158,6 +218,7 @@ export default function WorkoutProgramsPage() {
               .slice()
               .sort((a, b) => a.sortOrder - b.sortOrder)
               .map((item) => item.video.id),
+            timers: toTimerDraft(program),
           }
         : blankDraft()
     );
@@ -201,12 +262,33 @@ export default function WorkoutProgramsPage() {
       return;
     }
 
+    const invalidTimer = TIMER_FIELDS.find(({ key, min, max }) => {
+      const value = draft.timers[key].trim();
+      const number = Number(value);
+      return value !== "" && (!Number.isInteger(number) || number < min || number > max);
+    });
+
+    if (invalidTimer) {
+      setModalError(
+        `${invalidTimer.label} must be a whole number from ${invalidTimer.min} to ${invalidTimer.max}.`
+      );
+      return;
+    }
+
+    const timers = Object.fromEntries(
+      TIMER_FIELDS.map(({ key }) => {
+        const value = draft.timers[key].trim();
+        return [key, value === "" ? null : Number(value)];
+      })
+    ) as Record<TimerKey, number | null>;
+
     const body = {
       name: draft.name.trim(),
       subtitle: draft.subtitle.trim() || null,
       description: draft.description.trim() || null,
       intensity: draft.intensity || null,
       videoIds: draft.videoIds,
+      ...timers,
     };
 
     try {
@@ -218,6 +300,7 @@ export default function WorkoutProgramsPage() {
         body: JSON.stringify(body),
       });
 
+      updateTitleHistory(withTitle(loadTitleHistory(), body.name));
       setDraft(null);
       setSuccess(draft.id ? "Program updated." : "Program created.");
       await load();
@@ -491,11 +574,13 @@ export default function WorkoutProgramsPage() {
           <div className="grid gap-6 lg:grid-cols-[1fr_1.2fr]">
             <div className="space-y-4">
               <Field label="Title">
-                <input
+                <TitleInput
                   value={draft.name}
-                  onChange={(event) => patch({ name: event.target.value })}
-                  placeholder="Example: Morning Strength"
-                  className={inputClass}
+                  history={titleHistory}
+                  onChange={(name) => patch({ name })}
+                  onRemove={(title) =>
+                    updateTitleHistory(titleHistory.filter((item) => item !== title))
+                  }
                 />
               </Field>
               <Field label="Subtitle">
@@ -527,6 +612,28 @@ export default function WorkoutProgramsPage() {
                   className={`${inputClass} resize-none`}
                 />
               </Field>
+
+              <div>
+                <p className="mb-2 text-xs font-medium text-zinc-400">Timer Settings</p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {TIMER_FIELDS.map(({ key, label, min, max }) => (
+                    <Field key={key} label={label}>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={min}
+                        max={max}
+                        step={1}
+                        value={draft.timers[key]}
+                        onChange={(event) =>
+                          patch({ timers: { ...draft.timers, [key]: event.target.value } })
+                        }
+                        className={inputClass}
+                      />
+                    </Field>
+                  ))}
+                </div>
+              </div>
 
               <div>
                 <p className="mb-2 text-xs font-medium text-zinc-400">Selected exercises</p>
@@ -653,6 +760,90 @@ export default function WorkoutProgramsPage() {
             </div>
           </div>
         </Modal>
+      )}
+    </div>
+  );
+}
+
+/** Title input with a dropdown of previously saved titles. */
+function TitleInput({
+  value,
+  history,
+  onChange,
+  onRemove,
+}: {
+  value: string;
+  history: string[];
+  onChange: (value: string) => void;
+  onRemove: (title: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  const query = value.trim().toLowerCase();
+  const matches = history.filter(
+    (title) => title.toLowerCase().includes(query) && title.toLowerCase() !== query
+  );
+
+  return (
+    <div
+      className="relative"
+      // Close only when focus leaves both the input and the list.
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setOpen(false);
+        }
+      }}
+    >
+      <input
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && open) {
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        autoComplete="off"
+        placeholder="Example: Morning Strength"
+        className={inputClass}
+      />
+
+      {open && matches.length > 0 && (
+        <div className="absolute inset-x-0 top-full z-10 mt-1 max-h-52 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 shadow-xl">
+          <p className="px-3 pt-2 text-[10px] uppercase tracking-wide text-zinc-600">
+            Recent titles
+          </p>
+          {matches.map((title) => (
+            <div key={title} className="flex items-center hover:bg-zinc-900">
+              <button
+                type="button"
+                // Keeps focus in the input, including on Safari.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  onChange(title);
+                  setOpen(false);
+                }}
+                className="min-w-0 flex-1 truncate px-3 py-2 text-left text-sm text-zinc-300"
+              >
+                {title}
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove ${title} from history`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onRemove(title)}
+                className="mr-2 rounded p-1 text-zinc-600 hover:text-red-400"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

@@ -1,9 +1,9 @@
 import { NextRequest } from "next/server";
 
 import { prisma } from "@/prisma";
-import { programCreateSchema } from "@/src/lib/tv/contracts-library";
 import { handleError, ok, readBody } from "@/src/lib/tv/http";
 import { assertActiveVideoIds } from "@/src/lib/tv/library-service";
+import { pickTimers, programCreateSchema } from "@/src/lib/tv/contracts-library";
 
 const programInclude = {
   items: { orderBy: { sortOrder: "asc" }, include: { video: true } },
@@ -34,6 +34,7 @@ export async function POST(req: NextRequest) {
         subtitle: input.subtitle,
         description: input.description,
         intensity: input.intensity,
+        ...pickTimers(input),
         items: {
           create: input.videoIds.map((videoId, sortOrder) => ({ videoId, sortOrder })),
         },

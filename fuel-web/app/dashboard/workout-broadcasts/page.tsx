@@ -485,6 +485,25 @@ const STATUS_STYLE: Record<Status, string> = {
   CANCELLED: "bg-zinc-700/30 text-zinc-500 border-zinc-700",
 };
 
+const STATUS_LABEL: Record<Status, string> = {
+  DRAFT: "Draft",
+  SCHEDULED: "Ready",
+  LIVE: "Live now",
+  PAUSED: "Paused",
+  COMPLETED: "Finished",
+  CANCELLED: "Cancelled",
+};
+
+const STEPS = [
+  { title: "Workout", hint: "Choose the day and what to show." },
+  { title: "Customise", hint: "Optional. Check the exercises and timers." },
+  { title: "TVs & start", hint: "Pick the screens and how it starts." },
+  { title: "Ads", hint: "Optional. Skip if you don't need ads." },
+  { title: "Review", hint: "Check everything, then save." },
+];
+
+const LAST_STEP = STEPS.length - 1;
+
 /** Sessions run on the hour: the time free for ads is the hour minus the workout. */
 const SLOT_SECONDS = 3600;
 
@@ -529,6 +548,8 @@ export default function WorkoutBroadcastsPage() {
   const [replacingKey, setReplacingKey] = useState<string | null>(null);
   const [showAllSchedules, setShowAllSchedules] = useState(false);
   const [ads, setAds] = useState<AdOption[]>([]);
+  const [step, setStep] = useState(0);
+  const [autoStart, setAutoStart] = useState(false);
 
   const { connected, tick } = useAdminRealtime(branchId);
 
@@ -748,6 +769,8 @@ const loadMonth = useCallback(
     setManualName("");
     setReplacingKey(null);
     setShowAllSchedules(false);
+    setStep(0);
+    setAutoStart(false);
   }
 
   function duplicate(broadcast: Broadcast) {
@@ -985,6 +1008,77 @@ const loadMonth = useCallback(
           }
         : current
     );
+  }
+
+  // ---------------- Steps ----------------
+
+  /** What still needs attention on a step, in plain words. */
+  function stepProblem(index: number): string | null {
+    if (!draft) {
+      return null;
+    }
+
+    if (index === 0) {
+      if (!draft.dateKey) {
+        return "Choose a date.";
+      }
+      if (draft.mode === "SCHEDULE" && !draft.scheduleId) {
+        return "Choose a workout to continue.";
+      }
+    }
+
+    if (index === 1) {
+      const parsed = parseTimers(draft.timers);
+      if ("error" in parsed) {
+        return parsed.error;
+      }
+      if (draft.mode === "SCHEDULE" && draft.exercises.length === 0) {
+        return "Add at least one exercise.";
+      }
+      if (draft.mode === "TIMER_ONLY" && !parsed.values.workSeconds) {
+        return "Enter a Work time so the timer has something to count.";
+      }
+    }
+
+    if (index === 2) {
+      if (draft.mode === "SCHEDULE") {
+        for (const [tvId, keys] of Object.entries(draft.tvSelections)) {
+          if (keys.length === 0) {
+            const name = tvs.find((tv) => tv.id === tvId)?.name ?? "A selected TV";
+            return `${name} needs at least one video.`;
+          }
+        }
+      }
+      if (autoStart && draft.sessions.length === 0 && !draft.nextSession) {
+        return "Choose the start date and time.";
+      }
+      return sessionsProblem(draft.sessions) || null;
+    }
+
+    if (index === 3) {
+      const idleTotal = draft.idleItems.reduce((sum, item) => sum + item.durationSeconds, 0);
+      if (idleGap !== null && idleTotal > idleGap) {
+        return `The idle items add up to ${idleTotal} s but only ${idleGap} s are free.`;
+      }
+    }
+
+    return null;
+  }
+
+  /** Going back is always allowed. Going forward checks each step on the way. */
+  function goTo(target: number) {
+    for (let index = 0; index < target; index += 1) {
+      const problem = stepProblem(index);
+
+      if (problem) {
+        setStep(index);
+        setError(problem);
+        return;
+      }
+    }
+
+    setError("");
+    setStep(target);
   }
 
   // ---------------- Save ----------------
@@ -1295,55 +1389,55 @@ const idleGap = useMemo(() => {
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
           {/* Calendar */}
           <section className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
-            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
-              <div>
-                <h2 className="font-semibold">
-                  {new Intl.DateTimeFormat("en-IN", {
-                    month: "long",
-                    year: "numeric",
-                  }).format(month)}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Previous month"
+                  onClick={() => setMonth((c) => new Date(c.getFullYear(), c.getMonth() - 1, 1))}
+                  className="rounded-lg border border-zinc-800 p-2 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                >
+                  <ChevronLeft size={18} />
+                </button>
+                <h2 className="min-w-44 text-center text-lg font-semibold">
+                  {new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric" }).format(month)}
                 </h2>
-                <p className="mt-0.5 text-xs text-zinc-500">Broadcast calendar</p>
-              </div>
-
-              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Next month"
+                  onClick={() => setMonth((c) => new Date(c.getFullYear(), c.getMonth() + 1, 1))}
+                  className="rounded-lg border border-zinc-800 p-2 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                >
+                  <ChevronRight size={18} />
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setMonth(new Date());
                     setSelectedDate(todayKey);
                   }}
-                  className="rounded-md px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                  className="rounded-lg border border-zinc-800 px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-white"
                 >
                   Today
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMonth((c) => new Date(c.getFullYear(), c.getMonth() - 1, 1))
-                  }
-                  className="rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                >
-                  <ChevronLeft size={17} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMonth((c) => new Date(c.getFullYear(), c.getMonth() + 1, 1))
-                  }
-                  className="rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                >
-                  <ChevronRight size={17} />
-                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {(["SCHEDULED", "LIVE", "PAUSED", "COMPLETED"] as Status[]).map((status) => (
+                  <span key={status} className={`rounded border px-2 py-0.5 ${STATUS_STYLE[status]}`}>
+                    {STATUS_LABEL[status]}
+                  </span>
+                ))}
               </div>
             </div>
 
+            <p className="border-b border-zinc-800 px-5 py-2 text-xs text-zinc-500">
+              Tap a day to see its broadcasts or to add a new one.
+            </p>
+
             <div className="grid grid-cols-7 border-b border-zinc-800">
               {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
-                <div
-                  key={day}
-                  className="px-2 py-3 text-center text-[11px] font-semibold uppercase tracking-wider text-zinc-600"
-                >
+                <div key={day} className="px-2 py-3 text-center text-xs font-semibold text-zinc-500">
                   {day}
                 </div>
               ))}
@@ -1360,56 +1454,67 @@ const idleGap = useMemo(() => {
                   const inMonth = date.getMonth() === month.getMonth();
                   const selected = key === selectedDate;
                   const items = broadcastsByDate.get(key) ?? [];
-                  const scheduleCount = schedulesByDate.get(key)?.length ?? 0;
+                  const hasWorkout = (schedulesByDate.get(key)?.length ?? 0) > 0;
 
                   return (
                     <button
                       type="button"
                       key={key}
+                      aria-label={`${formatDay(key)}, ${items.length} broadcasts`}
+                      aria-pressed={selected}
                       onClick={() => setSelectedDate(key)}
-                      className={`min-h-[105px] border-b border-r border-zinc-800 p-2 text-left transition ${
-                        selected ? "bg-lime-400/[0.06]" : "hover:bg-zinc-800/40"
-                      }`}
+                      className={`group flex min-h-[105px] min-w-0 flex-col border-b border-r border-zinc-800 p-1.5 text-left transition sm:p-2 ${
+                        selected
+                          ? "bg-lime-400/10 ring-2 ring-inset ring-lime-400"
+                          : "hover:bg-zinc-800/50"
+                      } ${inMonth ? "" : "opacity-35"}`}
                     >
-                      <div className="mb-2 flex items-center justify-between">
+                      <span className="mb-1.5 flex items-center justify-between gap-1">
                         <span
-                          className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-medium ${
+                          className={`flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${
                             key === todayKey
                               ? "bg-lime-400 text-black"
-                              : selected
-                              ? "border border-lime-400/40 text-lime-400"
-                              : inMonth
-                              ? "text-zinc-300"
-                              : "text-zinc-700"
+                              : key < todayKey
+                              ? "text-zinc-600"
+                              : "text-zinc-200"
                           }`}
                         >
                           {date.getDate()}
                         </span>
-                        {scheduleCount > 0 && (
-                          <span className="text-[10px] text-zinc-600">
-                            {scheduleCount} schedule{scheduleCount !== 1 ? "s" : ""}
+                        {hasWorkout && (
+                          <span title="A workout is planned for this day">
+                            <Film size={12} className="text-zinc-500" />
                           </span>
                         )}
-                      </div>
+                      </span>
 
-                      <div className="space-y-1">
+                      <span className="block w-full space-y-1">
                         {items.slice(0, 3).map((broadcast) => (
-                          <div
+                          <span
                             key={broadcast.id}
-                            className={`truncate rounded border px-1.5 py-1 text-[10px] ${
-                              STATUS_STYLE[broadcast.status]
-                            }`}
+                            className={`block truncate rounded border px-1.5 py-1 text-[11px] ${STATUS_STYLE[broadcast.status]}`}
                           >
+                            {formatStart(broadcast.nextSessionStartsAt) && (
+                              <strong className="mr-1">
+                                {formatStart(broadcast.nextSessionStartsAt)}
+                              </strong>
+                            )}
                             {broadcast.title ||
-                              (broadcast.mode === "TIMER_ONLY" ? "Timer Only" : "Workout")}
-                          </div>
+                              (broadcast.mode === "TIMER_ONLY" ? "Timer" : "Workout")}
+                          </span>
                         ))}
                         {items.length > 3 && (
-                          <div className="px-1 text-[10px] text-zinc-600">
+                          <span className="block px-1 text-[11px] text-zinc-500">
                             +{items.length - 3} more
-                          </div>
+                          </span>
                         )}
-                      </div>
+                      </span>
+
+                      {items.length === 0 && key >= todayKey && (
+                        <span className="mt-auto hidden text-[11px] text-zinc-600 group-hover:block">
+                          Nothing yet
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1430,9 +1535,10 @@ const idleGap = useMemo(() => {
                 type="button"
                 onClick={() => openCreate(selectedDate)}
                 disabled={!branchId}
-                className="rounded-lg bg-lime-400 p-2 text-black hover:bg-lime-300 disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-lime-400 px-3 py-2 text-xs font-semibold text-black hover:bg-lime-300 disabled:opacity-40"
               >
-                <Plus size={17} />
+                <Plus size={15} />
+                Add
               </button>
             </div>
 
@@ -1476,42 +1582,71 @@ const idleGap = useMemo(() => {
         </div>
       </div>
 
-      {/* Form */}
+      {/* Form: guided steps */}
       {draft && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm">
-          <div className="my-6 w-full max-w-6xl overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-zinc-800 px-6 py-4">
-              <div>
-                <h2 className="text-lg font-semibold">
-                  {draft.id ? "Edit Broadcast" : "New Broadcast"}
-                </h2>
-                <p className="mt-1 text-xs text-zinc-500">
-                  Branch: {activeBranch?.name ?? "Unknown"}
-                </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm">
+          <div className="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
+            <div className="border-b border-zinc-800 px-6 py-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold">
+                    {draft.id ? "Edit Broadcast" : "New Broadcast"}
+                  </h2>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    {activeBranch?.name ?? "Unknown branch"}
+                    {draft.dateKey ? ` · ${formatDay(draft.dateKey)}` : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setDraft(null)}
+                  disabled={saving}
+                  className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-800 hover:text-white"
+                >
+                  <X size={19} />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setDraft(null)}
-                disabled={saving}
-                className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-800 hover:text-white"
-              >
-                <X size={19} />
-              </button>
+
+              <ol className="mt-4 grid grid-cols-5 gap-2">
+                {STEPS.map((item, index) => (
+                  <li key={item.title}>
+                    <button
+                      type="button"
+                      onClick={() => goTo(index)}
+                      aria-current={index === step ? "step" : undefined}
+                      className={`w-full border-t-4 pt-2 text-left text-xs font-medium ${
+                        index === step
+                          ? "border-lime-400 text-white"
+                          : index < step
+                          ? "border-lime-400/40 text-zinc-300"
+                          : "border-zinc-800 text-zinc-600"
+                      }`}
+                    >
+                      {index + 1}
+                      <span className="hidden sm:inline">. {item.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
             </div>
 
-            <div className="max-h-[calc(100vh-190px)] overflow-y-auto">
+            {/* key resets the scroll position on every step */}
+            <div key={step} className="min-h-0 flex-1 space-y-6 overflow-y-auto p-6">
+              <div>
+                <h3 className="text-base font-semibold">{STEPS[step].title}</h3>
+                <p className="mt-1 text-sm text-zinc-500">{STEPS[step].hint}</p>
+              </div>
+
               {error && (
-                <div className="mx-6 mt-4">
-                  <Banner tone="error" onClose={() => setError("")}>
-                    {error}
-                  </Banner>
-                </div>
+                <Banner tone="error" onClose={() => setError("")}>
+                  {error}
+                </Banner>
               )}
 
-              <div className="grid gap-6 p-6 lg:grid-cols-[290px_minmax(0,1fr)]">
-                {/* Left column */}
-                <div className="space-y-5">
-                  <Field label="Broadcast date">
+              {step === 0 && (
+                <>
+                  <Field label="Which day?">
                     <input
                       type="date"
                       style={{ colorScheme: "dark" }}
@@ -1521,265 +1656,89 @@ const idleGap = useMemo(() => {
                     />
                   </Field>
 
-                  <Field label="Broadcast mode">
-                    <div className="grid grid-cols-2 gap-2">
+                  <Field label="What should the TVs show?">
+                    <div className="grid gap-3 sm:grid-cols-2">
                       <ModeButton
                         active={draft.mode === "SCHEDULE"}
                         locked={!!draft.id}
-                        icon={<Film size={17} className="mb-2" />}
-                        title="Schedule"
-                        hint="Use a workout schedule"
+                        icon={<Film size={20} className="mb-2" />}
+                        title="Workout videos with timer"
+                        hint="Uses a planned workout"
                         onClick={() => chooseMode("SCHEDULE")}
                       />
                       <ModeButton
                         active={draft.mode === "TIMER_ONLY"}
                         locked={!!draft.id}
-                        icon={<TimerReset size={17} className="mb-2" />}
-                        title="Timer Only"
-                        hint="Timer without exercises"
+                        icon={<TimerReset size={20} className="mb-2" />}
+                        title="Timer only"
+                        hint="No videos"
                         onClick={() => chooseMode("TIMER_ONLY")}
                       />
                     </div>
                   </Field>
 
                   {draft.mode === "SCHEDULE" && (
-                    <Field label="Workout schedule">
-                      <select
-                        value={draft.scheduleId}
-                        onChange={(event) => chooseSchedule(event.target.value)}
-                        className={inputClass}
-                      >
-                        <option value="">Select schedule</option>
-                        {scheduleOptions.map((schedule) => (
-                          <option key={schedule.id} value={schedule.id}>
-                            {schedule.program.name}
-                            {schedule.dateKey !== draft.dateKey
-                              ? ` (${schedule.dateKey})`
-                              : ""}
-                          </option>
-                        ))}
-                      </select>
+                    <Field label="Choose a workout">
+                      {scheduleOptions.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-zinc-800 px-4 py-6 text-center text-sm text-amber-400">
+                          No workout is planned for this day. Pick another date, show other days
+                          below, or add one on the Workout Schedule page.
+                        </p>
+                      ) : (
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {scheduleOptions.map((schedule) => {
+                            const active = schedule.id === draft.scheduleId;
 
-                      <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11px] text-zinc-500">
+                            return (
+                              <button
+                                key={schedule.id}
+                                type="button"
+                                aria-pressed={active}
+                                // Re-picking the same workout must not undo your changes.
+                                onClick={() => {
+                                  setError("");
+                                  if (!active) chooseSchedule(schedule.id);
+                                }}
+                                className={`flex items-center gap-3 rounded-lg border p-3 text-left ${
+                                  active
+                                    ? "border-lime-400/50 bg-lime-400/10"
+                                    : "border-zinc-800 bg-zinc-950 hover:border-zinc-700"
+                                }`}
+                              >
+                                <Checkbox checked={active} />
+                                <span className="min-w-0">
+                                  <span className="block truncate text-sm font-medium text-zinc-200">
+                                    {schedule.program.name}
+                                  </span>
+                                  <span className="block text-[11px] text-zinc-500">
+                                    {schedule.exercises.length} exercises
+                                    {schedule.dateKey !== draft.dateKey
+                                      ? ` · planned for ${formatDay(schedule.dateKey)}`
+                                      : ""}
+                                  </span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-zinc-500">
                         <input
                           type="checkbox"
                           checked={showAllSchedules}
                           onChange={(event) => setShowAllSchedules(event.target.checked)}
                           className="accent-lime-400"
                         />
-                        Show schedules from other dates this month
+                        Also show workouts from other days this month
                       </label>
-
-                      {!showAllSchedules &&
-                        (schedulesByDate.get(draft.dateKey) ?? []).length === 0 && (
-                          <p className="mt-2 text-[11px] text-amber-400">
-                            No schedule exists for this date.
-                          </p>
-                        )}
-
-                      {draft.scheduleId && (
-                        <p className="mt-2 text-[11px] text-zinc-600">
-                          Details are copied into this broadcast. Editing them here never
-                          changes the schedule.
-                        </p>
-                      )}
                     </Field>
                   )}
+                </>
+              )}
 
-                  <Field label="TVs">
-                    {tvs.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-zinc-800 p-4 text-center">
-                        <Monitor size={22} className="mx-auto mb-2 text-zinc-700" />
-                        <p className="text-xs text-zinc-500">
-                          No TVs are paired to this branch.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {tvs.map((tv) => {
-                          const selected = tv.id in draft.tvSelections;
-
-                          return (
-                            <button
-                              key={tv.id}
-                              type="button"
-                              onClick={() => toggleTv(tv.id)}
-                              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left transition ${
-                                selected
-                                  ? "border-lime-400/30 bg-lime-400/10"
-                                  : "border-zinc-800 bg-zinc-950 hover:border-zinc-700"
-                              }`}
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <Checkbox checked={selected} />
-                                <span className="text-xs font-medium text-zinc-300">
-                                  {tv.name}
-                                </span>
-                              </div>
-                              <span
-                                title={tv.isOnline ? "Online" : "Offline"}
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  tv.isOnline ? "bg-lime-400" : "bg-zinc-700"
-                                }`}
-                              />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </Field>
-                </div>
-
-                {/* Right column */}
-                <div className="space-y-7">
-                  <Section title="Broadcast Details">
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="Title (admin only, not shown on TV)">
-                        <input
-                          value={draft.title}
-                          onChange={(event) => patch({ title: event.target.value })}
-                          placeholder="Broadcast title"
-                          className={inputClass}
-                        />
-                      </Field>
-                      <Field label="Subtitle">
-                        <input
-                          value={draft.subtitle}
-                          onChange={(event) => patch({ subtitle: event.target.value })}
-                          placeholder="Optional subtitle"
-                          className={inputClass}
-                        />
-                      </Field>
-                      <Field label="Intensity (shown on every video)">
-                        <select
-                          value={draft.intensity}
-                          onChange={(event) =>
-                            patch({ intensity: event.target.value as Intensity | "" })
-                          }
-                          className={inputClass}
-                        >
-                          <option value="">Not set</option>
-                          <option value="LOW">Low</option>
-                          <option value="MEDIUM">Medium</option>
-                          <option value="HIGH">High</option>
-                        </select>
-                      </Field>
-                      <Field label="Description">
-                        <input
-                          value={draft.description}
-                          onChange={(event) => patch({ description: event.target.value })}
-                          placeholder="Optional description"
-                          className={inputClass}
-                        />
-                      </Field>
-                    </div>
-                  </Section>
-
-                
-
-<Section title="Timer Settings">
-                  <div className="sm:col-span-2 lg:col-span-3">
-  <Field label="Overall timer (calculated)">
-    <div className="relative">
-      <input
-        readOnly
-        tabIndex={-1}
-        value={overall && "totalMs" in overall ? clock(overall.totalMs) : "—"}
-        className={`${inputClass} cursor-default bg-zinc-900 font-semibold tabular-nums text-lime-400 focus:border-zinc-800`}
-      />
-      {overall && "totalMs" in overall && (
-        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-zinc-600">
-          ≈ {Math.round((overall.totalMs ?? 0) / 60_000)} min
-        </span>
-      )}
-    </div>
-
-    {overall && "problem" in overall ? (
-      <p className="mt-1.5 text-[11px] text-amber-400">{overall.problem}</p>
-    ) : (
-      <p className="mt-1.5 text-[11px] text-zinc-600">
-        Total length of one full session. Adjust the timers above to change it.
-        {overall &&
-          "totalMs" in overall &&
-          draft.nextSession &&
-          fromLocalInput(draft.nextSession) &&
-          ` Ends around ${formatStart(
-            new Date(
-              Date.parse(fromLocalInput(draft.nextSession)!) + overall.totalMs
-            ).toISOString()
-          )} IST.`}
-      </p>
-    )}
-  </Field>
-</div>
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      {TIMER_FIELDS.map((field) => (
-                        <Field key={field.key} label={field.label}>
-                          <div className="relative">
-                            <input
-                              type="number"
-                              min={field.key === "sets" || field.key === "cycles" ? 1 : 0}
-                              value={draft.timers[field.key]}
-                              onChange={(event) =>
-                                patch({
-                                  timers: { ...draft.timers, [field.key]: event.target.value },
-                                })
-                              }
-                              className={inputClass}
-                            />
-                            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-zinc-600">
-                              {field.unit}
-                            </span>
-                          </div>
-                        </Field>
-                      ))}
-
-
-                      <div className="sm:col-span-2 lg:col-span-3">
-                        <Field label="Auto-start at (IST)">
-                          <input
-                            type="datetime-local"
-                            style={{ colorScheme: "dark" }}
-                            value={draft.nextSession} disabled={draft.sessions.length > 0}
-                            onChange={(event) => patch({ nextSession: event.target.value })}
-                            className={inputClass}
-                          />
-                          <p className="mt-1.5 text-[11px] text-zinc-600">
-                                                        {draft.sessions.length > 0 && <strong>Ignored while session timings are set. </strong>}
-The broadcast starts on its own at this exact time. Leave it empty
-                            to start it manually with "Start now". It then runs once for the overall timer length and the TV shows the heart rate summary until the next session. Without a start time it loops until stopped.
-                          </p>
-                        </Field>
-                      </div>
-                    </div>
-                  </Section>
-
-                  <Section title="Rest and idle screen ads">
-                    <div className="space-y-7">
-                    <RestAds
-                        timers={draft.timers}
-                        ads={lShapeAds}
-                        value={draft.restAds}
-                        onChange={(restAds) => patch({ 
-                          //@ts-ignore
-                          restAds })}
-                        scale={draft.lShapeScale}
-                        onScaleChange={(lShapeScale) => patch({ lShapeScale })}
-                      />
-
-                      <IdleTimeline
-                        items={draft.idleItems}
-                        ads={idleAds}
-                        gapSeconds={idleGap}
-                        idleScreenSeconds={draft.idleScreenSeconds}
-                        onChange={(idleItems) => patch({ idleItems })}
-                        onIdleScreenSecondsChange={(idleScreenSeconds) => patch({ idleScreenSeconds })}
-                      />
-
-                    </div>
-                  </Section>
-
-                  
+              {step === 1 && (
+                <>
 {draft.mode === "SCHEDULE" && (
                     <Section
                       title="Broadcast Exercises"
@@ -1935,6 +1894,142 @@ The broadcast starts on its own at this exact time. Leave it empty
                     </Section>
                   )}
 
+                  <details
+                    open={draft.mode === "TIMER_ONLY" || undefined}
+                    className="rounded-xl border border-zinc-800 p-4"
+                  >
+                    <summary className="cursor-pointer text-sm font-semibold">
+                      Timers
+                      {overall && "totalMs" in overall && (
+                        <span className="ml-2 font-normal text-lime-400">
+                          total {clock(overall.totalMs)}
+                        </span>
+                      )}
+                    </summary>
+                    <div className="mt-4">
+                      {overall && "problem" in overall && (
+                        <p className="mb-3 text-xs text-amber-400">{overall.problem}</p>
+                      )}
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {TIMER_FIELDS.map((field) => (
+                          <Field key={field.key} label={field.label}>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min={field.key === "sets" || field.key === "cycles" ? 1 : 0}
+                                value={draft.timers[field.key]}
+                                onChange={(event) =>
+                                  patch({
+                                    timers: { ...draft.timers, [field.key]: event.target.value },
+                                  })
+                                }
+                                className={inputClass}
+                              />
+                              <span className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 text-xs text-zinc-600">
+                                {field.unit}
+                              </span>
+                            </div>
+                          </Field>
+                        ))}
+                      </div>
+                    </div>
+                  </details>
+
+                  <details className="rounded-xl border border-zinc-800 p-4">
+                    <summary className="cursor-pointer text-sm font-semibold">
+                      Name and description (optional)
+                    </summary>
+                    <div className="mt-4">
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Title (admin only, not shown on TV)">
+                        <input
+                          value={draft.title}
+                          onChange={(event) => patch({ title: event.target.value })}
+                          placeholder="Broadcast title"
+                          className={inputClass}
+                        />
+                      </Field>
+                      <Field label="Subtitle">
+                        <input
+                          value={draft.subtitle}
+                          onChange={(event) => patch({ subtitle: event.target.value })}
+                          placeholder="Optional subtitle"
+                          className={inputClass}
+                        />
+                      </Field>
+                      <Field label="Intensity (shown on every video)">
+                        <select
+                          value={draft.intensity}
+                          onChange={(event) =>
+                            patch({ intensity: event.target.value as Intensity | "" })
+                          }
+                          className={inputClass}
+                        >
+                          <option value="">Not set</option>
+                          <option value="LOW">Low</option>
+                          <option value="MEDIUM">Medium</option>
+                          <option value="HIGH">High</option>
+                        </select>
+                      </Field>
+                      <Field label="Description">
+                        <input
+                          value={draft.description}
+                          onChange={(event) => patch({ description: event.target.value })}
+                          placeholder="Optional description"
+                          className={inputClass}
+                        />
+                      </Field>
+                    </div>
+                    </div>
+                  </details>
+                </>
+              )}
+
+              {step === 2 && (
+                <>
+                  <Field label="TVs">
+                    {tvs.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-zinc-800 p-4 text-center">
+                        <Monitor size={22} className="mx-auto mb-2 text-zinc-700" />
+                        <p className="text-xs text-zinc-500">
+                          No TVs are paired to this branch.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {tvs.map((tv) => {
+                          const selected = tv.id in draft.tvSelections;
+
+                          return (
+                            <button
+                              key={tv.id}
+                              type="button"
+                              onClick={() => toggleTv(tv.id)}
+                              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left transition ${
+                                selected
+                                  ? "border-lime-400/30 bg-lime-400/10"
+                                  : "border-zinc-800 bg-zinc-950 hover:border-zinc-700"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <Checkbox checked={selected} />
+                                <span className="text-xs font-medium text-zinc-300">
+                                  {tv.name}
+                                </span>
+                              </div>
+                              <span
+                                title={tv.isOnline ? "Online" : "Offline"}
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  tv.isOnline ? "bg-lime-400" : "bg-zinc-700"
+                                }`}
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </Field>
+
                   {draft.mode === "SCHEDULE" &&
                     Object.keys(draft.tvSelections).length > 0 &&
                     draft.exercises.length > 0 && (
@@ -2022,47 +2117,200 @@ The broadcast starts on its own at this exact time. Leave it empty
                         </div>
                       </Section>
                     )}
+
+                  {draft.sessions.length > 0 ? (
+                    <div className="rounded-xl border border-zinc-800 p-4">
+                      <p className="text-sm font-semibold">Session timings</p>
+                      <p className="mt-2 text-sm text-zinc-300">
+                        {draft.sessions.map((item) => `${item.start} to ${item.stop}`).join(", ")}
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        The broadcast follows these times.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => patch({ sessions: [] })}
+                        className="mt-3 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:text-white"
+                      >
+                        Remove session timings
+                      </button>
+                    </div>
+                  ) : (
+                    <Field label="How should it start?">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <ModeButton
+                          active={!autoStart && !draft.nextSession}
+                          locked={false}
+                          icon={<Play size={20} className="mb-2" />}
+                          title="I will press Start"
+                          hint="Starts only when you tap Start now"
+                          onClick={() => {
+                            setAutoStart(false);
+                            patch({ nextSession: "" });
+                          }}
+                        />
+                        <ModeButton
+                          active={autoStart || !!draft.nextSession}
+                          locked={false}
+                          icon={<CalendarDays size={20} className="mb-2" />}
+                          title="Start automatically"
+                          hint="Starts by itself at a time you choose"
+                          onClick={() => setAutoStart(true)}
+                        />
+                      </div>
+                      {(autoStart || !!draft.nextSession) && (
+                        <div className="mt-3">
+                          <input
+                            type="datetime-local"
+                            aria-label="Start date and time (IST)"
+                            style={{ colorScheme: "dark" }}
+                            value={draft.nextSession}
+                            onChange={(event) => {
+                              setAutoStart(true);
+                              patch({ nextSession: event.target.value });
+                            }}
+                            className={inputClass}
+                          />
+                          <p className="mt-1.5 text-xs text-zinc-500">India time (IST).</p>
+                        </div>
+                      )}
+                    </Field>
+                  )}
+                </>
+              )}
+
+              {step === 3 && (
+                    <div className="space-y-7">
+                    <RestAds
+                        timers={draft.timers}
+                        ads={lShapeAds}
+                        value={draft.restAds}
+                        onChange={(restAds) => patch({ 
+                          //@ts-ignore
+                          restAds })}
+                        scale={draft.lShapeScale}
+                        onScaleChange={(lShapeScale) => patch({ lShapeScale })}
+                      />
+
+                      <IdleTimeline
+                        items={draft.idleItems}
+                        ads={idleAds}
+                        gapSeconds={idleGap}
+                        idleScreenSeconds={draft.idleScreenSeconds}
+                        onChange={(idleItems) => patch({ idleItems })}
+                        onIdleScreenSecondsChange={(idleScreenSeconds) => patch({ idleScreenSeconds })}
+                      />
+
+                    </div>
+              )}
+
+              {step === LAST_STEP && (
+                <div className="divide-y divide-zinc-800 rounded-xl border border-zinc-800">
+                  {[
+                    { label: "Day", value: formatDay(draft.dateKey), target: 0 },
+                    {
+                      label: "Shows",
+                      value:
+                        draft.mode === "TIMER_ONLY"
+                          ? "Timer only"
+                          : `${draft.title || "Workout"} · ${draft.exercises.length} exercises`,
+                      target: 0,
+                    },
+                    {
+                      label: "Length",
+                      value: overall && "totalMs" in overall ? clock(overall.totalMs) : "—",
+                      target: 1,
+                    },
+                    {
+                      label: "TVs",
+                      value:
+                        Object.keys(draft.tvSelections)
+                          .map((id) => tvs.find((tv) => tv.id === id)?.name ?? "TV")
+                          .join(", ") || "No TV selected yet",
+                      target: 2,
+                    },
+                    {
+                      label: "Start",
+                      value: draft.sessions.length
+                        ? draft.sessions.map((item) => `${item.start} to ${item.stop}`).join(", ")
+                        : draft.nextSession
+                        ? `Automatically, ${draft.nextSession.replace("T", " at ")} IST`
+                        : "When you press Start",
+                      target: 2,
+                    },
+                    {
+                      label: "Ads",
+                      value: draft.restAds.length || draft.idleItems.length ? "Added" : "None",
+                      target: 3,
+                    },
+                  ].map((row) => (
+                    <div key={row.label} className="flex items-center gap-4 px-4 py-3 text-sm">
+                      <span className="w-16 shrink-0 text-zinc-500">{row.label}</span>
+                      <span className="min-w-0 flex-1 text-zinc-200">{row.value}</span>
+                      <button
+                        type="button"
+                        onClick={() => goTo(row.target)}
+                        className="text-xs text-lime-400 hover:text-lime-300"
+                      >
+                        Change
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              </div>
+              )}
             </div>
 
-            <div className="flex items-center justify-between border-t border-zinc-800 bg-zinc-950/60 px-6 py-4">
-              <button
-                type="button"
-                onClick={previewDraft}
-                className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 px-4 py-2.5 text-sm text-zinc-300 hover:border-zinc-700 hover:text-white"
-              >
-                <Eye size={15} />
-                Preview
-              </button>
-
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-950/60 px-6 py-4">
+              <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setDraft(null)}
+                  onClick={() => (step === 0 ? setDraft(null) : goTo(step - 1))}
                   disabled={saving}
                   className="rounded-lg border border-zinc-800 px-4 py-2.5 text-sm text-zinc-400 hover:border-zinc-700 hover:text-white"
                 >
-                  Cancel
+                  {step === 0 ? "Cancel" : "Back"}
                 </button>
                 <button
                   type="button"
-                  onClick={() => void save()}
-                  disabled={saving || !branchId}
-                  className="inline-flex items-center gap-2 rounded-lg bg-lime-400 px-5 py-2.5 text-sm font-semibold text-black hover:bg-lime-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={previewDraft}
+                  className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 px-4 py-2.5 text-sm text-zinc-300 hover:border-zinc-700 hover:text-white"
                 >
-                  {saving ? (
-                    <>
-                      <Loader2 size={16} className="animate-spin" />
-                      Saving...
-                    </>
-                  ) : (
-                    <>
-                      <Check size={16} />
-                      {draft.id ? "Update Broadcast" : "Create Broadcast"}
-                    </>
-                  )}
+                  <Eye size={15} />
+                  Preview
                 </button>
+              </div>
+
+              <div className="flex gap-2">
+                {step < LAST_STEP && (
+                  <button
+                    type="button"
+                    onClick={() => goTo(step + 1)}
+                    className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold ${
+                      draft.id
+                        ? "border border-zinc-700 text-zinc-200 hover:text-white"
+                        : "bg-lime-400 text-black hover:bg-lime-300"
+                    }`}
+                  >
+                    Next
+                    <ChevronRight size={16} />
+                  </button>
+                )}
+                {/* Editing can be saved from any step; new broadcasts save at the end. */}
+                {(draft.id || step === LAST_STEP) && (
+                  <button
+                    type="button"
+                    onClick={() => void save()}
+                    disabled={saving || !branchId}
+                    className="inline-flex items-center gap-2 rounded-lg bg-lime-400 px-5 py-2.5 text-sm font-semibold text-black hover:bg-lime-300 disabled:opacity-50"
+                  >
+                    {saving ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <Check size={16} />
+                    )}
+                    {saving ? "Saving..." : draft.id ? "Save changes" : "Create Broadcast"}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -2151,7 +2399,7 @@ function BroadcastCard({
             STATUS_STYLE[broadcast.status]
           }`}
         >
-          {broadcast.status}
+          {STATUS_LABEL[broadcast.status]}
         </span>
       </div>
 

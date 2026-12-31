@@ -52,7 +52,7 @@ interface LibraryVideo {
   durationSeconds: number | null;
 }
 
-interface Program {
+interface Program extends Timers {
   id: string;
   name: string;
   subtitle: string | null;
@@ -187,6 +187,12 @@ export default function WorkoutSchedulesPage() {
       .map((item) => fromVideo(item.video));
   }
 
+  /** Timers always come from the program; the schedule saves its own copy. */
+  function programTimers(programId: string): TimerForm {
+    const program = programs.find((item) => item.id === programId);
+    return program ? timersToForm(program) : emptyTimers();
+  }
+
   function openCreate(dateKey: string) {
     setModalError("");
     setLibrarySearch("");
@@ -237,10 +243,12 @@ export default function WorkoutSchedulesPage() {
         return current;
       }
 
-      // Pre-fill only when nothing has been chosen yet; never overwrite someone's list.
+      // Timers follow the program. The exercise list is pre-filled only when
+      // nothing has been chosen yet; never overwrite someone's list.
       return {
         ...current,
         programId,
+        timers: programTimers(programId),
         exercises:
           current.exercises.length === 0 && programId
             ? programExercises(programId)
@@ -682,17 +690,27 @@ export default function WorkoutSchedulesPage() {
                     <Field key={field.key} label={field.label}>
                       <input
                         type="number"
-                        min={field.key === "sets" || field.key === "cycles" ? 1 : 0}
+                        readOnly
+                        tabIndex={-1}
                         value={draft.timers[field.key]}
-                        placeholder={field.unit}
-                        onChange={(event) =>
-                          patch({ timers: { ...draft.timers, [field.key]: event.target.value } })
-                        }
-                        className={inputClass}
+                        placeholder="—"
+                        className={`${inputClass} cursor-not-allowed opacity-60`}
                       />
                     </Field>
                   ))}
                 </div>
+                <p className="mt-2 text-xs text-zinc-600">
+                  Read only. Change these on the Workout Programs page.
+                </p>
+                {draft.id && draft.programId && (
+                  <button
+                    type="button"
+                    onClick={() => patch({ timers: programTimers(draft.programId) })}
+                    className="mt-2 w-full rounded-lg border border-zinc-700 px-3 py-2 text-xs font-medium text-zinc-300 hover:border-lime-400/40 hover:text-lime-300"
+                  >
+                    Reload timers from the program
+                  </button>
+                )}
               </Section>
 
               <Field label="Next session starts at">
