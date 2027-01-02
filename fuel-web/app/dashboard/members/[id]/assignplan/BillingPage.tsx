@@ -55,7 +55,7 @@ const toDateTimeLocal = (date: Date) =>
     .toISOString()
     .slice(0, 16);
 
-const BillingPage = ({
+const page = ({
   services,
   member,
   onSuccess,
@@ -2262,4 +2262,4 @@ useEffect(() => {
   );
 };
 
-export default BillingPage;
+export default page;

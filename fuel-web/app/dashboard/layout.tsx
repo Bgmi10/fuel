@@ -1,10 +1,9 @@
 'use client'
 
 import { useState } from "react";
-import { ChevronDown, LogOut, ScanBarcode, ShieldCheck, User } from "lucide-react";
+import { ChevronDown, LogOut, ScanBarcode, ScanFace, ShieldCheck, User } from "lucide-react";
 import { AdminAuthProvider, useAuth } from "../contexts/AdminAuthContext";
 import Sidebar from "./Sidebar";
-import { useRouter } from "next/navigation";
 
 function Header() {
   const { user, logout } = useAuth();
@@ -15,7 +14,12 @@ function Header() {
 
 
       <div className="flex gap-2 items-center">
-
+      <button
+  className="bg-lime-400 text-black flex items-center gap-1 p-2 cursor-pointer font-bold rounded-lg"
+  onClick={() => { window.location.href = "/face-scanner"; }}
+>
+  Face Scanner <ScanFace />
+</button>
 <button className="bg-lime-400 text-black flex items-center gap-1 p-2 cursor-pointer font-bold rounded-lg" onClick={() => {
   window.location.href = '/scanner'
 }}>

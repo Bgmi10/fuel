@@ -1,7 +1,7 @@
 import { getUserFromRequest } from "@/app/utils/auth";
+import { nextInvoiceNumber } from "@/app/utils/invoice-number";
 import { prisma } from "@/prisma";
 import {
-  calculateGSTBreakdownFormatted,
   generateReferralCode,
 } from "@/app/utils/helper";
 import {
@@ -13,6 +13,7 @@ import {
   NextResponse,
 } from "next/server";
 import Razorpay from "razorpay";
+import { calculateGSTBreakdownFormatted } from "@/app/utils/gst.server";
 
 const rp = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID!,
@@ -501,13 +502,10 @@ export const POST = async (req: NextRequest) => {
     // INVOICE
     // =====================================================
 
-    const invoiceNumber =
-      `INV-${Date.now()}`;
-
-    const invoice =
-      await prisma.invoice.create({
+    const invoice = await prisma.$transaction(async (tx) =>
+      tx.invoice.create({
         data: {
-          invoiceNumber,
+          invoiceNumber: await nextInvoiceNumber(tx),
 
           referralDiscountAmount,
 
@@ -595,7 +593,8 @@ export const POST = async (req: NextRequest) => {
               ? "FULLY_PAID"
               : "PARTIAL_PAID",
         },
-      });
+      })
+    );
 
     // =====================================================
     // INITIAL PAYMENT ENTRY

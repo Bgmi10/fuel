@@ -6,10 +6,10 @@ import {
 import Razorpay from "razorpay";
 import crypto from "node:crypto";
 
+import { nextInvoiceNumber } from "@/app/utils/invoice-number";
 import { prisma } from "@/prisma";
 
 import {
-  calculateGSTBreakdownFormatted,
   generateReferralCode,
 } from "@/app/utils/helper";
 
@@ -21,6 +21,7 @@ import {
 import {
   getUserFromRequest,
 } from "@/app/utils/auth";
+import { calculateGSTBreakdownFormatted } from "@/app/utils/gst.server";
 
 // =====================================================
 // RAZORPAY
@@ -1255,9 +1256,7 @@ export const POST = async (
               await tx.invoice.create({
                 data: {
                   invoiceNumber:
-                    uniqueCode(
-                      "INV"
-                    ),
+                    await nextInvoiceNumber(tx),
 
                   memberId:
                     member.id,
@@ -1454,7 +1453,8 @@ export const POST = async (
           }
 
           return invoiceIds;
-        }
+        },
+        { timeout: 20000 }
       );
 
     // =====================================================

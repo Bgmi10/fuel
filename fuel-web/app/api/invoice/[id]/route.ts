@@ -8,10 +8,10 @@ import path from "path";
 import fs from "fs";
 
 import {
-  calculateGSTBreakdown,
   paiseToRupees,
   formatDate,
 } from "@/app/utils/helper";
+import { calculateGSTBreakdown } from "@/app/utils/gst.server";
 
 export async function GET(
   req: NextRequest,

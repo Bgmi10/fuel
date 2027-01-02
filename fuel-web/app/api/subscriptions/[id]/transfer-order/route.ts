@@ -15,6 +15,7 @@ import {
   toPaise,
 } from "@/app/utils/membership-transfer";
 import { calculateMembershipTransferQuote } from "@/src/lib/membership-transfer-fee";
+import { nextInvoiceNumber } from "@/app/utils/invoice-number";
 import { prisma } from "@/prisma";
 import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
@@ -291,9 +292,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       feeOverriddenById: isFeeOverridden ? user.id : null,
     };
 
-    const invoice = await prisma.invoice.create({
+    const invoice = await prisma.$transaction(async (tx) =>
+      tx.invoice.create({
       data: {
-        invoiceNumber: `INV-${Date.now()}`,
+        invoiceNumber: await nextInvoiceNumber(tx),
 
         // The payer is the member who currently owns the membership.
         memberId: subscription.memberId,
@@ -353,7 +355,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
           ? `Membership transfer fee (overridden from ${quotedTotalPaise / 100} to ${totalPaise / 100})`
           : "Membership transfer fee",
       },
-    });
+      })
+    );
 
     await prisma.payment.create({
       data: {

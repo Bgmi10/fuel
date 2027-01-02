@@ -1,4 +1,5 @@
 import { getUserFromRequest } from "@/app/utils/auth";
+import { nextInvoiceNumber } from "@/app/utils/invoice-number";
 import { prisma } from "@/prisma";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
@@ -101,8 +102,9 @@ function parseIndiaDate(value: unknown): Date | null {
 /* ============================================================
  * MONEY HELPERS  (DB = PAISE)
  *
- * TOTAL PAYABLE ON AN INVOICE (same as the billing history page):
- *     finalAmount + totalTax - discountAmount
+ * TOTAL PAYABLE ON AN INVOICE:
+ *     finalAmount + totalTax
+ * (finalAmount already has the discounts taken off)
  * ============================================================ */
 
 function normalizePaise(value: unknown) {
@@ -124,15 +126,9 @@ const paidOnlyOffline = (
 
 function invoiceTotal(invoice: {
   finalAmount: number;
-  discountAmount: number;
   totalTax: number | null;
 }) {
-  return Math.max(
-    invoice.finalAmount +
-      Math.round(invoice.totalTax ?? 0) -
-      invoice.discountAmount,
-    0
-  );
+  return Math.max(invoice.finalAmount + Math.round(invoice.totalTax ?? 0), 0);
 }
 
 type GstSetting = { cgstPercentage: number; sgstPercentage: number } | null;
@@ -176,10 +172,6 @@ function resolveGstRates(
     sgst: setting?.sgstPercentage ?? 0,
   };
 }
-
-// Replace with your real invoice-number generator if you have one.
-const generateUpgradeInvoiceNumber = () =>
-  `INV-UP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
 const generateRefundReceiptNumber = () =>
   `REF-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
@@ -235,19 +227,17 @@ function buildUpgradeAmounts(total: number, cgstPct: number, sgstPct: number) {
 
 /**
  * Re-split the ORIGINAL invoice so that
- *   finalAmount + totalTax - discountAmount === newTotal
+ *   finalAmount + totalTax === newTotal
  * The discount, packageAmount and package name stay as history.
  */
 function rebuildOriginalAmounts(
-  discountAmount: number,
   newTotal: number,
   cgstPct: number,
   sgstPct: number
 ) {
-  const gross = newTotal + discountAmount; // finalAmount + tax
-  const net = Math.round(gross / (1 + (cgstPct + sgstPct) / 100));
+  const net = Math.round(newTotal / (1 + (cgstPct + sgstPct) / 100));
   const cgstAmount = Math.round(net * (cgstPct / 100));
-  const sgstAmount = gross - net - cgstAmount;
+  const sgstAmount = newTotal - net - cgstAmount;
 
   return {
     finalAmount: net,
@@ -860,7 +850,7 @@ export const PUT = async (request: NextRequest, { params }: RouteContext) => {
           const created = await tx.invoice.create({
             data: {
               ...buildUpgradeAmounts(diff, cgstPct, sgstPct),
-              invoiceNumber: generateUpgradeInvoiceNumber(),
+              invoiceNumber: await nextInvoiceNumber(tx),
               intent: "UPGRADE",
               linkedSubscriptionId: id,
 
@@ -1011,7 +1001,6 @@ export const PUT = async (request: NextRequest, { params }: RouteContext) => {
             // --- lower the invoice to the new total ---
             const amounts = w.isOriginal
               ? rebuildOriginalAmounts(
-                  w.inv.discountAmount,
                   w.total,
                   cgstPct,
                   sgstPct

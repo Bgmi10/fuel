@@ -1,52 +1,37 @@
 import { diffDaysUTC, nowUTC } from "./date";
-import { prisma } from "@/prisma";
-
 
 export const formatDate = (date: any) => {
-    return new Intl.DateTimeFormat("en-IN", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    }).format(new Date(date));
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(date));
 };
 
-export const generateReferralCode = (
-  name: string
-) => {
+export const generateReferralCode = (name: string) => {
   const prefix = name
     .replace(/[^a-zA-Z]/g, "")
     .toUpperCase()
     .slice(0, 6);
 
-  const random = Math.random()
-    .toString(36)
-    .substring(2, 6)
-    .toUpperCase();
+  const random = Math.random().toString(36).substring(2, 6).toUpperCase();
 
   return `${prefix}${random}`;
 };
 
-
 export function formatPaidAt(date?: Date | string): string {
-    if (!date) return '-'
-    const d = new Date(date);
-  
-    return d.toLocaleString("en-IN", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  }
+  if (!date) return "-";
+  const d = new Date(date);
 
-  /**
- * GST calculation helpers for invoices.
- *
- * Total = Base + CGST (2.5%) + SGST (2.5%) = Base * 1.05
- * We reverse-calculate base & taxes from the inclusive total.
- */
+  return d.toLocaleString("en-IN", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
 
 export type GSTBreakdown = {
   baseFee: number;
@@ -66,35 +51,18 @@ export type GSTBreakdownFormatted = {
   amount: string;
 };
 
-/**
- * Reverse-calculate GST breakdown from a total amount (inclusive of 5% GST).
- * Returns numeric values — useful for PDF generation, calculations, etc.
- *
- * @param totalAmount Total amount in rupees (e.g., 1000 for ₹1000)
- */
-export const calculateGSTBreakdown = async (
-  amount: number
-): Promise<GSTBreakdown> => {
-  const setting =
-    await prisma.setting.findFirst();
+/** Adds GST on top of a base amount (in paise). Missing GST counts as 0. */
+export const computeGST = (
+  amount: number,
+  cgstPercentage?: number | null,
+  sgstPercentage?: number | null
+): GSTBreakdown => {
+  const cgstRate = cgstPercentage ?? 0;
+  const sgstRate = sgstPercentage ?? 0;
 
-  const cgstPercentage =
-    setting?.cgstPercentage ?? 2.5;
-
-  const sgstPercentage =
-    setting?.sgstPercentage ?? 2.5;
-
-  // amount is in paise
-  const cgst = Math.round(
-    amount * (cgstPercentage / 100)
-  );
-
-  const sgst = Math.round(
-    amount * (sgstPercentage / 100)
-  );
-
-  const totalTax =
-    cgst + sgst;
+  const cgst = Math.round(amount * (cgstRate / 100));
+  const sgst = Math.round(amount * (sgstRate / 100));
+  const totalTax = cgst + sgst;
 
   return {
     baseFee: amount,
@@ -102,37 +70,15 @@ export const calculateGSTBreakdown = async (
     sgst,
     totalTax,
     amount: amount + totalTax,
-    cgstPercentage,
-    sgstPercentage,
+    cgstPercentage: cgstRate,
+    sgstPercentage: sgstRate,
   };
 };
 
-export const calculateGSTBreakdownFormatted = async (
-  totalAmount: number
-): Promise<GSTBreakdownFormatted> => {
-  const breakdown =
-    await calculateGSTBreakdown(totalAmount);
-
-  return {
-    baseFee: breakdown.baseFee.toFixed(2),
-    cgst: breakdown.cgst.toFixed(2),
-    sgst: breakdown.sgst.toFixed(2),
-    totalTax: breakdown.totalTax.toFixed(2),
-    amount: breakdown.amount.toFixed(2),
-  };
-};
-
-
-/**
- * Convert paise (Razorpay format) to rupees.
- *
- * @param paise Amount in paise (e.g., 100000 for ₹1000)
- */
+/** Convert paise (Razorpay format) to rupees. */
 export const paiseToRupees = (paise: number): any => (paise / 100).toFixed(2);
 
-/**
- * Map Razorpay payment method codes to user-friendly labels.
- */
+/** Map Razorpay payment method codes to user-friendly labels. */
 export const formatPaymentMethod = (method: string): string => {
   const map: Record<string, string> = {
     card: "Card",
@@ -143,7 +89,6 @@ export const formatPaymentMethod = (method: string): string => {
   };
   return map[method] || method;
 };
-
 
 export const isFrozen = (freezeStart?: Date | null, freezeEnd?: Date | null) => {
   if (!freezeStart || !freezeEnd) return false;
@@ -160,29 +105,16 @@ export const getFreezeDays = (start: Date, end: Date) => {
   return diffDaysUTC(start, end);
 };
 
-/**
- * Calculate BMI from weight (kg) and height (cm).
- * Formula: BMI = weight / (height * height)
- * 
- * @param weightKg Weight in kilograms
- * @param heightCm Height in centimeters
- * @returns BMI rounded to 1 decimal place
- */
+/** BMI from weight (kg) and height (cm), rounded to 1 decimal place. */
 export function calculateBMI(weightKg: number, heightCm: number): number {
   const heightInMeters = heightCm / 100;
   return +(weightKg / (heightInMeters * heightInMeters)).toFixed(1);
 }
 
-/**
- * Calculate comparison between current and previous values.
- * 
- * @param current Current value
- * @param previous Previous value
- * @returns Object with change value and label
- */
+/** Compare current and previous values. */
 export function calculateDifference(current: number, previous: number) {
   const change = +(current - previous).toFixed(1);
-  
+
   return {
     value: change,
     label: change < 0 ? "decrease" : change > 0 ? "increase" : "no change",
@@ -191,13 +123,8 @@ export function calculateDifference(current: number, previous: number) {
   };
 }
 
-export const formatCurrency = (
-  amount: number
-) => {
-  return (amount / 100).toLocaleString(
-    "en-IN",
-    {
-      minimumFractionDigits: 0,
-    }
-  );
+export const formatCurrency = (amount: number) => {
+  return (amount / 100).toLocaleString("en-IN", {
+    minimumFractionDigits: 0,
+  });
 };

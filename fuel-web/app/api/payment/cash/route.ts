@@ -1,3 +1,4 @@
+import { nextInvoiceNumber } from "@/app/utils/invoice-number";
 import { prisma } from "@/prisma";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -5,7 +6,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { addDaysUTC, nowUTC } from "@/app/utils/date";
 
 import {
-  calculateGSTBreakdownFormatted,
   formatDate,
   formatPaidAt,
   paiseToRupees,
@@ -14,6 +14,7 @@ import {
 import { whatsapp } from "@/src/lib/services/whatsapp";
 import { sendEmail } from "@/src/lib/services/email";
 import { getUserFromRequest } from "@/app/utils/auth";
+import { calculateGSTBreakdownFormatted } from "@/app/utils/gst.server";
 
 export const POST = async (req: NextRequest) => {
   const user = await getUserFromRequest(req);
@@ -340,19 +341,13 @@ if (
     }
 
     // =====================================================
-    // INVOICE NUMBER
-    // =====================================================
-
-    const invoiceNumber = `INV-${Date.now()}`;
-
-    // =====================================================
     // CREATE INVOICE
     // =====================================================
 
-    const invoice =
-      await prisma.invoice.create({
+    const invoice = await prisma.$transaction(async (tx) =>
+      tx.invoice.create({
         data: {
-          invoiceNumber,
+          invoiceNumber: await nextInvoiceNumber(tx),
 
           memberId: member.id,
 
@@ -440,7 +435,8 @@ if (
 
           notes,
         },
-      });
+      })
+    );
 
     // =====================================================
     // CREATE PAYMENT
@@ -707,7 +703,7 @@ if (
           // =================================================
 
           invoiceNo:
-            invoiceNumber,
+            invoice.invoiceNumber,
 
           amount:
             paiseToRupees(

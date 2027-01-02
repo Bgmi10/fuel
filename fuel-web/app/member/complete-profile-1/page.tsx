@@ -226,7 +226,7 @@ const handleFinalSubmit = async () => {
       );
     }
 
-    router.push("/member/dashboard");
+    router.push("/member/face-enrollment");
   } catch (error) {
     console.error(error);
 

@@ -4,12 +4,13 @@ import crypto from "node:crypto";
 
 import { prisma } from "@/prisma";
 
+import { assignInvoiceNumber } from "@/app/utils/invoice-number";
+
 import { whatsapp } from "@/src/lib/services/whatsapp";
 
 import { sendEmail } from "@/src/lib/services/email";
 
 import {
-  calculateGSTBreakdownFormatted,
   formatDate,
   formatPaymentMethod,
   paiseToRupees,
@@ -22,6 +23,7 @@ import {
   executeMembershipTransfer,
   type MembershipTransferQuote,
 } from "@/app/utils/membership-transfer";
+import { calculateGSTBreakdownFormatted } from "@/app/utils/gst.server";
 
 /**
  * ============================================================
@@ -822,6 +824,9 @@ export async function POST(req: NextRequest) {
 
           const invoice = paymentRecord.invoice;
 
+          // Payment is captured: online invoices get their real number now.
+          await assignInvoiceNumber(tx, invoice.id);
+
           /**
            * =================================================
            * PAYMENT METADATA
@@ -1252,7 +1257,8 @@ export async function POST(req: NextRequest) {
         }
 
         return processed;
-      }
+      },
+      { timeout: 20000 }
     );
 
     /**

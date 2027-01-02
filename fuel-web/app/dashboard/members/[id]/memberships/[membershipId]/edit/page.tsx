@@ -101,7 +101,8 @@ type GstSetting = { cgstPercentage: number; sgstPercentage: number } | null;
  * Everything is integer paise. Paid and balance come from PAID
  * payment rows, never from the stored paidAmount/balanceAmount.
  *
- * TOTAL PAYABLE = finalAmount + totalTax - discountAmount
+ * TOTAL PAYABLE = finalAmount + totalTax
+ * (finalAmount already has the discounts taken off)
  * ============================================================ */
 
 const money = (paise: number) => `₹${paiseToRupees(paise || 0)}`;
@@ -112,10 +113,7 @@ const sumPaid = (payments: Payment[]) =>
 const invoiceTax = (invoice: Invoice) => Math.round(invoice.totalTax ?? 0);
 
 const invoiceTotal = (invoice: Invoice) =>
-  Math.max(
-    invoice.finalAmount + invoiceTax(invoice) - invoice.discountAmount,
-    0
-  );
+  Math.max(invoice.finalAmount + invoiceTax(invoice), 0);
 
 const invoiceBalance = (invoice: Invoice) =>
   Math.max(invoiceTotal(invoice) - sumPaid(invoice.payments), 0);
