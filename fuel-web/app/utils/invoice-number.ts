@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 
 /** Financial year that continues your current numbering, and its first number. */
 const FIRST_FY = "26-27";
-const FIRST_NUMBER = 44;
+const FIRST_NUMBER = 38;
 
 /** Indian financial year (1 April - 31 March, IST), e.g. "26-27". */
 function financialYear(date: Date) {
